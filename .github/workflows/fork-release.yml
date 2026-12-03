@@ -4,9 +4,10 @@ name: Fork Release
 # Mxucc/Server-reveric 免私有密钥四端自动编译与 GitHub Releases 分发流水线
 # -----------------------------------------------------------------------------
 # 触发方式：
-#   1. workflow_dispatch：支持选择目标平台（all | macos | windows | android | linux）、
-#      分支/提交 ref 以及 force 强制重建；
-#   2. push tags ('v*-g*')：推送形如 v0.10.8-g1a2b3c4 的标签时自动执行全平台构建。
+#   1. push branches ('unstable')：推送默认分支时自动编译四端安装包并发布 GitHub Release；
+#   2. push tags ('v*-g*')：推送形如 v0.10.8-g1a2b3c4 的标签时自动执行全平台构建；
+#   3. workflow_dispatch：支持选择目标平台（all | macos | windows | android | linux）、
+#      分支/提交 ref 以及 force 强制重建。
 #
 # 产物命名（统一汇总至 GitHub Releases 并标记为非预发布 Latest）：
 #   - macOS   : reveric-<ver>-macos-arm64.dmg, reveric-<ver>-macos-arm64.zip
@@ -17,6 +18,8 @@ name: Fork Release
 
 on:
   push:
+    branches:
+      - unstable
     tags:
       - 'v*-g*'
   workflow_dispatch:
@@ -149,13 +152,17 @@ jobs:
           fi
 
           exists="false"
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+          finalized="false"
+          if is_prerelease="$(gh release view "$TAG" --repo "${{ github.repository }}" --json isPrerelease --jq '.isPrerelease' 2>/dev/null)"; then
             exists="true"
+            if [[ "$is_prerelease" == "false" ]]; then
+              finalized="true"
+            fi
           fi
 
-          if [[ "$exists" == "true" && "$FORCE_REBUILD" != "true" && "$TARGET_PLATFORM" == "all" ]]; then
+          if [[ "$finalized" == "true" && "$FORCE_REBUILD" != "true" && "$TARGET_PLATFORM" == "all" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::Release $TAG 已存在，跳过重复构建（如需重建请勾选 force 或单选目标平台补打）。"
+            echo "::notice::正式 Release $TAG 已存在，跳过重复构建（如需重建请勾选 force 或单选目标平台补打）。"
             exit 0
           fi
 
