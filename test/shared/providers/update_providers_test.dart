@@ -133,9 +133,13 @@ void main() {
     },
   );
 
-  test('the default update source reads from R2', () {
+  test('the default update source reads from Mxucc/Server-reveric GitHub Releases', () {
     final container = ProviderContainer.test();
-    expect(container.read(updateSourceProvider), isA<R2UpdateSource>());
+    final source = container.read(updateSourceProvider);
+    expect(source, isA<GitHubReleasesSource>());
+    final gh = source as GitHubReleasesSource;
+    expect(gh.owner, 'Mxucc');
+    expect(gh.repo, 'Server-reveric');
   });
 
   test('startup and overlapping refreshes share one request', () async {

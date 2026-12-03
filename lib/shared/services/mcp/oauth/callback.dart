@@ -1,10 +1,14 @@
 // 职责: 接收桌面 loopback 或 Android 深链回调并严格匹配事务地址。
 // 关联文件:
+//   lib/shared/services/app_deep_links.dart
 //   lib/shared/services/mcp/oauth/coordinator.dart
 //   lib/main.dart
+// 遵循的 Rules:
+//   .agents/rules/code-style.md
 import 'dart:async';
 import 'dart:io';
-import 'package:app_links/app_links.dart';
+
+import '../../app_deep_links.dart';
 
 class McpOAuthCallbacks {
   static final mobileUri = Uri.parse('ai.reveric://mcp/oauth/callback');
@@ -24,9 +28,9 @@ class McpOAuthCallbacks {
     if (!Platform.isAndroid || _subscription != null) {
       return;
     }
-    final links = AppLinks();
-    _subscription = links.uriLinkStream.listen(dispatch);
-    final initial = await links.getInitialLink();
+    await AppDeepLinkRouter.instance.ensureInitialized();
+    _subscription = AppDeepLinkRouter.instance.mcpOAuthStream.listen(dispatch);
+    final initial = AppDeepLinkRouter.instance.takeInitialMcpOAuthUri();
     if (initial != null) {
       dispatch(initial);
     }

@@ -4153,6 +4153,14 @@ abstract final class LocaleKeys {
       'provider.sub2api_error_rate_limited';
   static const providerSub2apiErrorNetwork = 'provider.sub2api_error_network';
   static const providerSub2apiErrorServer = 'provider.sub2api_error_server';
+  static const providerSub2apiDeeplinkConnectedWithModels =
+      'provider.sub2api_deeplink_connected_with_models';
+  static const providerSub2apiDeeplinkConnectedNoModels =
+      'provider.sub2api_deeplink_connected_no_models';
+  static const providerSub2apiErrorTicketExpired =
+      'provider.sub2api_error_ticket_expired';
+  static const providerSub2apiErrorInvalidDeeplink =
+      'provider.sub2api_error_invalid_deeplink';
 
   // ── relation ────────────────────────────────────────
   static const relationCharacterAlterEgo = 'relation.character.alter_ego';

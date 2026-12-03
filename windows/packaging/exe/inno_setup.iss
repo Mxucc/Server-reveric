@@ -76,6 +76,16 @@ Name: "{autoprograms}\\Reveric"; Filename: "{app}\\{{EXECUTABLE_NAME}}"
 Name: "{autodesktop}\\Reveric"; Filename: "{app}\\{{EXECUTABLE_NAME}}"; Tasks: desktopicon
 Name: "{userstartup}\\Reveric"; Filename: "{app}\\{{EXECUTABLE_NAME}}"; WorkingDir: "{app}"; Tasks: launchAtStartup
 
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\ai.reveric"; ValueType: string; ValueName: ""; ValueData: "URL:Reveric Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\ai.reveric"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\ai.reveric\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{{EXECUTABLE_NAME}}"",0"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\ai.reveric\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{{EXECUTABLE_NAME}}"" ""%1"""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\reveric"; ValueType: string; ValueName: ""; ValueData: "URL:Reveric Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\reveric"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\reveric\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: """{app}\{{EXECUTABLE_NAME}}"",0"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\reveric\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{{EXECUTABLE_NAME}}"" ""%1"""; Flags: uninsdeletekey
+
 [Run]
 Filename: "{app}\\{{EXECUTABLE_NAME}}"; Description: "{cm:LaunchApp}"; Flags: nowait postinstall skipifsilent
 

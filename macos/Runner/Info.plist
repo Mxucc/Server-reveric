@@ -36,5 +36,19 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>ai.reveric.deeplink</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>ai.reveric</string>
+				<string>reveric</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

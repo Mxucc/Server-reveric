@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Reveric
+Name[zh_CN]=幻界
+Comment=AI Creative Workbench
+Comment[zh_CN]=AI 创作工作台
+Exec=reveric %u
+Icon=reveric
+Terminal=false
+Categories=Office;Utility;Publishing;
+MimeType=x-scheme-handler/ai.reveric;x-scheme-handler/reveric;
+StartupWMClass=ai.reveric

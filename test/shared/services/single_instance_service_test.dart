@@ -1,6 +1,11 @@
-// 职责: 单实例激活 IPC 回归测试 — 确保后启动实例能唤起已运行实例的主窗口
+// 职责: 单实例激活与深链 IPC 回归测试 — 确保后启动实例能唤起已运行实例并安全转发自定义协议深链。
 // 关联文件:
 //   lib/shared/services/single_instance_service.dart
+//   lib/shared/services/app_deep_links.dart
+//   lib/shared/services/mcp/oauth/callback.dart
+// 遵循的 Rules:
+//   .agents/rules/code-style.md
+//   .agents/rules/testing.md
 
 import 'dart:async';
 import 'dart:convert';
@@ -9,6 +14,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:reveric/shared/services/app_deep_links.dart';
+import 'package:reveric/shared/services/mcp/oauth/callback.dart';
 import 'package:reveric/shared/services/single_instance_service.dart';
 import 'package:reveric/shared/logger/startup_failure_reporter.dart';
 
@@ -19,15 +26,18 @@ void main() {
         SingleInstanceService.startActivationServer(failureReporter: reporter);
     Future<InstanceActivationResult> notify({
       Duration timeout = const Duration(milliseconds: 400),
+      Uri? deepLinkUri,
     }) => SingleInstanceService.notifyRunningInstance(
       timeout: timeout,
       failureReporter: reporter,
+      deepLinkUri: deepLinkUri,
     );
     setUp(() async {
       reporter.failures.clear();
       // 清理静态状态与本测试创建的端口文件，避免用例间互相污染。
       await SingleInstanceService.unlock();
       SingleInstanceService.onActivate = null;
+      SingleInstanceService.onDeepLink = null;
       final portFile = File(SingleInstanceService.portFilePath);
       if (portFile.existsSync()) {
         portFile.deleteSync();
@@ -36,6 +46,7 @@ void main() {
 
     tearDown(() async {
       SingleInstanceService.onActivate = null;
+      SingleInstanceService.onDeepLink = null;
       await SingleInstanceService.unlock();
     });
 
@@ -449,6 +460,163 @@ void main() {
       );
       expect(delivered, InstanceActivationResult.failed);
     });
+
+    test(
+      'extractDeepLinkUri accepts ai.reveric and reveric while rejecting injection',
+      () {
+        final primary = SingleInstanceService.extractDeepLinkUri([
+          '--flag=value',
+          'ai.reveric://sub2api/connect?origin=https%3A%2F%2Fhub.example&ticket=${'a' * 64}',
+        ]);
+        expect(primary?.scheme, 'ai.reveric');
+        expect(primary?.host, 'sub2api');
+        expect(primary?.path, '/connect');
+        expect(primary?.queryParameters['origin'], 'https://hub.example');
+
+        final alias = SingleInstanceService.extractDeepLinkUri([
+          'REVERIC://SUB2API/connect?origin=https%3A%2F%2Fhub.example&ticket=${'b' * 64}',
+        ]);
+        expect(alias?.scheme, 'reveric');
+        expect(alias?.host, 'sub2api');
+
+        expect(
+          SingleInstanceService.extractDeepLinkUri([
+            'https://hub.example/workbench',
+            'javascript:alert(1)',
+            'ai.reveric://user@sub2api/connect',
+            'ai.reveric://sub2api:8080/connect',
+            'ai.reveric://sub2api/connect?ticket=abc\nshow',
+            'ai.reveric://sub2api/connect with space',
+          ]),
+          isNull,
+        );
+      },
+    );
+
+    test(
+      'forwards deep link URI to running owner and buffers before listener attaches',
+      () async {
+        await startServer();
+        var shownCount = 0;
+        SingleInstanceService.onActivate = () async {
+          shownCount++;
+        };
+
+        final targetUri = Uri.parse(
+          'ai.reveric://sub2api/connect?origin=https%3A%2F%2Fhub.example&ticket=${'f' * 64}',
+        );
+        final result = await notify(deepLinkUri: targetUri);
+        expect(result, InstanceActivationResult.activated);
+        expect(shownCount, 1);
+
+        final received = <Uri>[];
+        SingleInstanceService.onDeepLink = received.add;
+        expect(received, [targetUri]);
+
+        final secondUri = Uri.parse(
+          'reveric://sub2api/connect?origin=https%3A%2F%2Fhub.example&ticket=${'9' * 64}',
+        );
+        expect(
+          await notify(deepLinkUri: secondUri),
+          InstanceActivationResult.activated,
+        );
+        expect(shownCount, 2);
+        expect(received, [targetUri, secondUri]);
+      },
+    );
+
+    test(
+      'retries during owner cold start deliver deep link exactly once',
+      () async {
+        await startServer();
+        final received = <Uri>[];
+        SingleInstanceService.onDeepLink = received.add;
+        final targetUri = Uri.parse(
+          'ai.reveric://sub2api/connect?origin=https%3A%2F%2Fhub.example&ticket=${'1' * 64}',
+        );
+
+        final pending = notify(
+          deepLinkUri: targetUri,
+          timeout: const Duration(seconds: 2),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 140));
+        SingleInstanceService.onActivate = () async {};
+
+        expect(await pending, InstanceActivationResult.activated);
+        expect(received, [targetUri]);
+      },
+    );
+
+    test('rejects unapproved scheme payloads on activation socket', () async {
+      await startServer();
+      var activations = 0;
+      final received = <Uri>[];
+      SingleInstanceService.onActivate = () async {
+        activations++;
+      };
+      SingleInstanceService.onDeepLink = received.add;
+
+      final socket = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        SingleInstanceService.activePort!,
+      );
+      socket.writeln('show https://evil.example/steal');
+      await socket.flush();
+      await socket.drain<void>().timeout(const Duration(seconds: 2));
+
+      expect(activations, 0);
+      expect(received, isEmpty);
+    });
+
+    test(
+      'AppDeepLinkRouter deduplicates cold-start link and separates MCP OAuth from Sub2API',
+      () async {
+        final streamController = StreamController<Uri>.broadcast();
+        final coldUri = Uri.parse(
+          'ai.reveric://sub2api/connect?origin=https%3A%2F%2Fhub.example&ticket=${'c' * 64}',
+        );
+        final router = AppDeepLinkRouter(
+          getInitialLink: () async => coldUri,
+          uriLinkStream: streamController.stream,
+        );
+        addTearDown(() async {
+          await router.dispose();
+          await streamController.close();
+        });
+
+        router.ingestColdStartUri(coldUri);
+        await router.ensureInitialized();
+
+        final oauthCallbacks = McpOAuthCallbacks();
+        addTearDown(oauthCallbacks.close);
+        final oauthSub = router.mcpOAuthStream.listen(oauthCallbacks.dispatch);
+        addTearDown(oauthSub.cancel);
+        final tx = await oauthCallbacks.open(mobile: true);
+        addTearDown(tx.close);
+        tx.expectedState = 'st-1';
+
+        final sub2apiReceived = <Uri>[];
+        final unsub = router.listenSub2apiConnect(sub2apiReceived.add);
+        addTearDown(unsub);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(sub2apiReceived, [coldUri]);
+
+        final oauthUri = Uri.parse(
+          'ai.reveric://mcp/oauth/callback?code=ok-code&state=st-1',
+        );
+        streamController.add(oauthUri);
+        expect((await tx.result).queryParameters['code'], 'ok-code');
+        expect(sub2apiReceived, [coldUri]);
+
+        final aliasUri = Uri.parse(
+          'reveric://sub2api/connect?origin=https%3A%2F%2Fhub.example&ticket=${'d' * 64}',
+        );
+        streamController.add(aliasUri);
+        await Future<void>.delayed(Duration.zero);
+        expect(sub2apiReceived, [coldUri, aliasUri]);
+      },
+    );
   });
 }
 

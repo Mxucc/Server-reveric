@@ -221,5 +221,9 @@
   "provider.sub2api_error_create_key_rejected": "Could not auto-create an auto-group key on this site. Please choose an existing key above or create one in the site console.",
   "provider.sub2api_error_rate_limited": "Too many requests. Please wait a moment and try again.",
   "provider.sub2api_error_network": "Unable to reach the Sub2API site. Check the site URL and proxy settings.",
-  "provider.sub2api_error_server": "The Sub2API site returned an unexpected response. Check the site URL or try again later."
+  "provider.sub2api_error_server": "The Sub2API site returned an unexpected response. Check the site URL or try again later.",
+  "provider.sub2api_deeplink_connected_with_models": "Connected to {name} and synced {count} models.",
+  "provider.sub2api_deeplink_connected_no_models": "Connected to {name}. Fetch or add models in Provider Settings to enable.",
+  "provider.sub2api_error_ticket_expired": "This one-time connection ticket has expired or was already used. Click Connect in Sub2API Workbench again.",
+  "provider.sub2api_error_invalid_deeplink": "Invalid Sub2API connection link. Click Connect in Sub2API Workbench again."
 }

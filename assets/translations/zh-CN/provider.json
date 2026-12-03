@@ -221,5 +221,9 @@
   "provider.sub2api_error_create_key_rejected": "该站点未开启自动分组一键建钥，请从上方已有密钥中选用，或先在站点后台创建密钥。",
   "provider.sub2api_error_rate_limited": "请求过于频繁，请稍后再试。",
   "provider.sub2api_error_network": "无法连接到 Sub2API 站点，请检查站点地址与网络代理配置。",
-  "provider.sub2api_error_server": "Sub2API 站点响应异常，请检查站点地址是否正确或稍后重试。"
+  "provider.sub2api_error_server": "Sub2API 站点响应异常，请检查站点地址是否正确或稍后重试。",
+  "provider.sub2api_deeplink_connected_with_models": "已接入 {name}，自动同步 {count} 个可用模型。",
+  "provider.sub2api_deeplink_connected_no_models": "已保存 {name} 的接入密钥，请在供应商设置中获取或添加模型后启用。",
+  "provider.sub2api_error_ticket_expired": "一次性接入票据已过期或已被使用，请返回 Sub2API 工作台重新点击一键接入。",
+  "provider.sub2api_error_invalid_deeplink": "Sub2API 接入链接无效，请返回工作台重新发起一键接入。"
 }

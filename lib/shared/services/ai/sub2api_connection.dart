@@ -1,7 +1,9 @@
-// 职责: 解析 Sub2API 接入配置与登录令牌，并调用站点接口换取网关地址和 API 密钥。
+// 职责: 解析 Sub2API 接入配置、深链与登录令牌，并调用站点接口兑换一次性票据或换取网关地址与 API 密钥。
 // 关联文件:
 //   lib/shared/models/ai_provider.dart
+//   lib/shared/services/app_deep_links.dart
 //   lib/shared/services/ai/new_api.dart
+//   lib/shared/services/ai/sub2api_connect_orchestrator.dart
 //   lib/shared/widgets/settings/sub2api_connection_section.dart
 // 遵循的 Rules:
 //   .agents/rules/code-style.md
@@ -16,16 +18,21 @@ import 'package:http/http.dart' as http;
 
 import '../../logger/app_logger.dart';
 import '../../models/ai_provider.dart';
+import '../app_deep_links.dart';
 
 final _log = AppLogger.forModule('Sub2apiConnection');
 
+final RegExp _ticketPattern = RegExp(r'^[A-Za-z0-9_-]{16,256}$');
+
 enum Sub2apiConnectionErrorKind {
   invalid_site_url,
+  invalid_deep_link,
   invalid_credentials,
   two_factor_required,
   invalid_two_factor_code,
   captcha_required,
   auth_failed,
+  ticket_expired,
   create_key_rejected,
   rate_limited,
   network_error,
@@ -130,6 +137,107 @@ class Sub2apiSiteSession {
     }
     return keys.isEmpty ? null : keys.first;
   }
+}
+
+/// 一次性深链票据兑换结果。
+class Sub2apiRedeemedTicket {
+  const Sub2apiRedeemedTicket({
+    required this.siteName,
+    required this.siteOrigin,
+    required this.gatewayBaseUrl,
+    required this.apiKey,
+    required this.keyName,
+    required this.autoGroup,
+    required this.componentDefault,
+  });
+
+  final String siteName;
+  final String siteOrigin;
+  final String gatewayBaseUrl;
+  final String apiKey;
+  final String keyName;
+  final bool autoGroup;
+  final bool componentDefault;
+}
+
+/// Sub2API 深链解析结果：一次性票据兑换或离线直传参数。
+sealed class Sub2apiConnectIntent {
+  const Sub2apiConnectIntent({this.name});
+
+  final String? name;
+}
+
+final class Sub2apiTicketConnectIntent extends Sub2apiConnectIntent {
+  const Sub2apiTicketConnectIntent({
+    required this.siteOrigin,
+    required this.ticket,
+    super.name,
+  });
+
+  final String siteOrigin;
+  final String ticket;
+}
+
+final class Sub2apiDirectConnectIntent extends Sub2apiConnectIntent {
+  const Sub2apiDirectConnectIntent({
+    required this.gatewayBaseUrl,
+    required this.apiKey,
+    super.name,
+  });
+
+  final String gatewayBaseUrl;
+  final String apiKey;
+}
+
+/// 解析 `ai.reveric://sub2api/connect` 或 `reveric://sub2api/connect` 深链参数。
+Sub2apiConnectIntent? parseSub2apiConnectUri(Uri uri) {
+  if (!isSub2apiConnectDeepLink(uri)) {
+    return null;
+  }
+  final params = uri.queryParameters;
+  final rawName = params['name']?.trim();
+  final name = (rawName != null && rawName.isNotEmpty) ? rawName : null;
+
+  final rawTicket = params['ticket']?.trim() ?? '';
+  if (rawTicket.isNotEmpty) {
+    if (!_ticketPattern.hasMatch(rawTicket)) {
+      return null;
+    }
+    final rawOrigin =
+        (params['origin'] ?? params['site_origin'] ?? params['site'] ?? '')
+            .trim();
+    final origin = sub2apiSiteOrigin(rawOrigin);
+    if (origin == null) {
+      return null;
+    }
+    return Sub2apiTicketConnectIntent(
+      siteOrigin: origin,
+      ticket: rawTicket,
+      name: name,
+    );
+  }
+
+  final rawBaseUrl =
+      (params['base_url'] ??
+              params['baseUrl'] ??
+              params['gateway_base_url'] ??
+              params['origin'] ??
+              '')
+          .trim();
+  final rawApiKey =
+      (params['api_key'] ?? params['apiKey'] ?? params['key'] ?? '').trim();
+  if (rawBaseUrl.isEmpty ||
+      rawApiKey.isEmpty ||
+      isSub2apiJwtToken(rawApiKey) ||
+      RegExp(r'\s').hasMatch(rawApiKey) ||
+      sub2apiSiteOrigin(rawBaseUrl) == null) {
+    return null;
+  }
+  return Sub2apiDirectConnectIntent(
+    gatewayBaseUrl: sub2apiGatewayBaseUrl(rawBaseUrl),
+    apiKey: rawApiKey,
+    name: name,
+  );
 }
 
 /// 去掉可能的 `Bearer ` 前缀与首尾空白，保留裸 JWT 字符串。
@@ -522,6 +630,80 @@ class Sub2apiConnectionClient {
     );
   }
 
+  /// 用 Sub2API 工作台签发的一次性启动票据兑换网关基址与 `sk-...` 密钥。
+  Future<Sub2apiRedeemedTicket> redeemLaunchTicket({
+    required String siteOrigin,
+    required String ticket,
+  }) async {
+    final origin = _requireSiteOrigin(siteOrigin);
+    final trimmedTicket = ticket.trim();
+    if (!_ticketPattern.hasMatch(trimmedTicket)) {
+      throw const Sub2apiConnectionException(
+        Sub2apiConnectionErrorKind.ticket_expired,
+      );
+    }
+    final uri = Uri.parse('$origin/api/v1/workbench/redeem-ticket');
+    final response = await _sendJson(
+      method: 'POST',
+      uri: uri,
+      body: <String, dynamic>{'ticket': trimmedTicket},
+      secrets: [trimmedTicket],
+    );
+    final payload = _unwrapEnvelope(
+      response,
+      redeemTicketContext: true,
+      secrets: [trimmedTicket],
+    );
+    final apiKey =
+        (payload['api_key'] ?? payload['apiKey'] ?? payload['key'])
+            ?.toString()
+            .trim() ??
+        '';
+    if (apiKey.isEmpty ||
+        isSub2apiJwtToken(apiKey) ||
+        RegExp(r'\s').hasMatch(apiKey)) {
+      throw const Sub2apiConnectionException(
+        Sub2apiConnectionErrorKind.server_error,
+      );
+    }
+    final rawOrigin =
+        (payload['site_origin'] ?? payload['siteOrigin'])?.toString().trim() ??
+        '';
+    final resolvedOrigin = sub2apiSiteOrigin(rawOrigin) ?? origin;
+    final rawGateway =
+        (payload['gateway_base_url'] ??
+                payload['gatewayBaseUrl'] ??
+                payload['base_url'])
+            ?.toString()
+            .trim() ??
+        '';
+    final String gatewayBaseUrl;
+    if (rawGateway.isNotEmpty) {
+      if (sub2apiSiteOrigin(rawGateway) == null) {
+        throw const Sub2apiConnectionException(
+          Sub2apiConnectionErrorKind.server_error,
+        );
+      }
+      gatewayBaseUrl = sub2apiGatewayBaseUrl(rawGateway);
+    } else {
+      gatewayBaseUrl = sub2apiGatewayBaseUrl(resolvedOrigin);
+    }
+    return Sub2apiRedeemedTicket(
+      siteName:
+          (payload['site_name'] ?? payload['siteName'])?.toString().trim() ??
+          '',
+      siteOrigin: resolvedOrigin,
+      gatewayBaseUrl: gatewayBaseUrl,
+      apiKey: apiKey,
+      keyName:
+          (payload['key_name'] ?? payload['keyName'])?.toString().trim() ?? '',
+      autoGroup: payload['auto_group'] == true || payload['autoGroup'] == true,
+      componentDefault:
+          payload['component_default'] == true ||
+          payload['componentDefault'] == true,
+    );
+  }
+
   Future<http.Response> _sendJson({
     required String method,
     required Uri uri,
@@ -591,6 +773,7 @@ class Sub2apiConnectionClient {
     bool authContext = false,
     bool twoFactorContext = false,
     bool createKeyContext = false,
+    bool redeemTicketContext = false,
     List<String> secrets = const [],
   }) {
     final status = response.statusCode;
@@ -649,6 +832,12 @@ class Sub2apiConnectionClient {
       if (createKeyContext && (status == 400 || status == 422 || code != 0)) {
         throw Sub2apiConnectionException(
           Sub2apiConnectionErrorKind.create_key_rejected,
+          statusCode: status,
+        );
+      }
+      if (redeemTicketContext && (status >= 400 && status < 500 || code != 0)) {
+        throw Sub2apiConnectionException(
+          Sub2apiConnectionErrorKind.ticket_expired,
           statusCode: status,
         );
       }

@@ -1,0 +1,640 @@
+name: Fork Release
+
+# =============================================================================
+# Mxucc/Server-reveric 免私有密钥四端自动编译与 GitHub Releases 分发流水线
+# -----------------------------------------------------------------------------
+# 触发方式：
+#   1. workflow_dispatch：支持选择目标平台（all | macos | windows | android | linux）、
+#      分支/提交 ref 以及 force 强制重建；
+#   2. push tags ('v*-g*')：推送形如 v0.10.8-g1a2b3c4 的标签时自动执行全平台构建。
+#
+# 产物命名（统一汇总至 GitHub Releases 并标记为非预发布 Latest）：
+#   - macOS   : reveric-<ver>-macos-arm64.dmg, reveric-<ver>-macos-arm64.zip
+#   - Windows : reveric-<ver>-windows-setup.exe
+#   - Android : reveric-<ver>-android-arm64.apk
+#   - Linux   : reveric-<ver>-linux.zip
+# =============================================================================
+
+on:
+  push:
+    tags:
+      - 'v*-g*'
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: '目标构建平台'
+        required: true
+        type: choice
+        default: 'all'
+        options:
+          - all
+          - macos
+          - windows
+          - android
+          - linux
+      ref:
+        description: '指定要构建的分支、提交或标签（留空则取触发分支 HEAD 生成 v<基线>-g<短SHA>）'
+        required: false
+        type: string
+      force:
+        description: '对应版本的 Release 已存在时，删除后强制重建'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: fork-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+# 与 .fvmrc 和 .github/workflows/build.yaml 保持一致。
+env:
+  FLUTTER_VERSION: '0b771a584214b44aa1f94f9707f2756207356f41'
+  FLUTTER_CHANNEL: 'master'
+  FASTFORGE_VERSION: '0.6.6'
+
+jobs:
+  prepare:
+    name: 计算版本并准备 Release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      base: ${{ steps.ver.outputs.base }}
+      sha: ${{ steps.ver.outputs.sha }}
+      commit_sha: ${{ steps.ver.outputs.commit_sha }}
+      platform: ${{ steps.ver.outputs.platform }}
+      skip: ${{ steps.decide.outputs.skip }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+
+      - name: Compute fork version
+        id: ver
+        shell: bash
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_PLATFORM: ${{ inputs.platform || 'all' }}
+          GITHUB_REF_RAW: ${{ github.ref }}
+          GITHUB_REF_NAME_RAW: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 << 'EOF'
+          import os, re, subprocess
+
+          with open('pubspec.yaml', 'r', encoding='utf-8') as f:
+              match = re.search(r'^version:\s*([^\s+]+)', f.read(), flags=re.MULTILINE)
+          if not match:
+              raise SystemExit('Could not parse base version from pubspec.yaml')
+          raw_base = match.group(1).strip()
+          base = raw_base.split('-')[0]
+
+          commit_sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          short_sha = subprocess.check_output(['git', 'rev-parse', '--short=7', 'HEAD'], text=True).strip()
+
+          input_ref = os.environ.get('INPUT_REF', '').strip()
+          gh_ref = os.environ.get('GITHUB_REF_RAW', '').strip()
+          gh_ref_name = os.environ.get('GITHUB_REF_NAME_RAW', '').strip()
+
+          explicit_tag = ''
+          if input_ref.startswith('v') and re.match(r'^v[0-9]+\.[0-9]+\.[0-9]+', input_ref):
+              explicit_tag = input_ref
+          elif not input_ref and gh_ref.startswith('refs/tags/v'):
+              explicit_tag = gh_ref_name
+
+          if explicit_tag:
+              tag = explicit_tag
+              version = tag[1:]
+          else:
+              version = f'{base}-g{short_sha}'
+              tag = f'v{version}'
+
+          platform = os.environ.get('INPUT_PLATFORM', 'all').strip() or 'all'
+          out_path = os.environ['GITHUB_OUTPUT']
+          with open(out_path, 'a', encoding='utf-8') as out:
+              out.write(f'base={base}\n')
+              out.write(f'sha={short_sha}\n')
+              out.write(f'commit_sha={commit_sha}\n')
+              out.write(f'version={version}\n')
+              out.write(f'tag={tag}\n')
+              out.write(f'platform={platform}\n')
+          print(f'Computed version={version} tag={tag} commit={commit_sha} platform={platform}')
+          EOF
+
+      - name: Ensure release tag and GitHub Release
+        id: decide
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          BASE: ${{ steps.ver.outputs.base }}
+          COMMIT_SHA: ${{ steps.ver.outputs.commit_sha }}
+          TARGET_PLATFORM: ${{ steps.ver.outputs.platform }}
+          FORCE_REBUILD: ${{ inputs.force == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            changes="$(git log --no-merges --pretty='- %s' -20 "$COMMIT_SHA")"
+            notes="$(printf '上游基线：v%s\n构建提交：%s\n\n### 本构建包含的提交\n\n%s\n' "$BASE" "$COMMIT_SHA" "$changes")"
+            git tag -a "$TAG" "$COMMIT_SHA" -m "Reveric $VERSION" -m "$notes"
+            git push origin "refs/tags/$TAG"
+          fi
+
+          exists="false"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            exists="true"
+          fi
+
+          if [[ "$exists" == "true" && "$FORCE_REBUILD" != "true" && "$TARGET_PLATFORM" == "all" ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release $TAG 已存在，跳过重复构建（如需重建请勾选 force 或单选目标平台补打）。"
+            exit 0
+          fi
+
+          if [[ "$exists" == "true" && "$FORCE_REBUILD" == "true" && "$TARGET_PLATFORM" == "all" ]]; then
+            gh release delete "$TAG" --repo "${{ github.repository }}" --yes
+            exists="false"
+          fi
+
+          if [[ "$exists" != "true" ]]; then
+            changes="$(git log --no-merges --pretty='- %s' -20 "$COMMIT_SHA")"
+            notes="$(printf '上游基线：`v%s`  \n构建提交：`%s`\n\n### 本构建包含的提交\n\n%s\n' "$BASE" "$COMMIT_SHA" "$changes")"
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --target "$COMMIT_SHA" \
+              --title "Reveric $VERSION" \
+              --notes "$notes" \
+              --prerelease
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    name: 构建 macOS (arm64 DMG + ZIP)
+    needs: prepare
+    if: |
+      needs.prepare.outputs.skip != 'true' &&
+      (needs.prepare.outputs.platform == 'all' || needs.prepare.outputs.platform == 'macos')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: dart pub global activate fastforge ${{ env.FASTFORGE_VERSION }}
+      - name: Install packaging tools
+        shell: bash
+        run: npm install -g appdmg
+      - name: Stamp version and disable sqlite3 system hooks
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_NUM: ${{ github.run_number }}
+        run: |
+          python3 << 'EOF'
+          import os, re
+          ver = os.environ['VERSION'].strip()
+          build = os.environ['BUILD_NUM'].strip()
+          with open('pubspec.yaml', 'r', encoding='utf-8') as f:
+              lines = f.readlines()
+          in_hooks = False
+          out_lines = []
+          for line in lines:
+              if line.startswith('version:'):
+                  out_lines.append(f'version: {ver}+{build}\n')
+              elif line.startswith('hooks:'):
+                  in_hooks = True
+                  out_lines.append('# ' + line)
+              elif in_hooks and (line.startswith('  ') or line.startswith('    ') or line.startswith('      ')):
+                  out_lines.append('# ' + line)
+              else:
+                  in_hooks = False
+                  out_lines.append(line)
+          with open('pubspec.yaml', 'w', encoding='utf-8') as f:
+              f.writelines(out_lines)
+          with open('lib/shared/app_config.dart', 'r', encoding='utf-8') as f:
+              app_cfg = f.read()
+          app_cfg = re.sub(r"^const appVersion = '[^']*';", f"const appVersion = '{ver}';", app_cfg, flags=re.MULTILINE)
+          with open('lib/shared/app_config.dart', 'w', encoding='utf-8') as f:
+              f.write(app_cfg)
+          EOF
+          rm -rf .dart_tool/hooks_runner/sqlite3
+      - name: Select pinned Apple toolchain
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.2'
+      - run: flutter pub get
+      - name: Identify patched Codemode runtime
+        id: codemode
+        shell: bash
+        run: echo "key=$(bash third/fjs/tool/build_runtime.sh --key)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: third/fjs/darwin/fjs/Binaries
+          key: ${{ steps.codemode.outputs.key }}
+      - name: Build and verify patched Codemode runtime
+        shell: bash
+        run: bash third/fjs/tool/build_runtime.sh
+      - name: Prepare trimmed MDK for SwiftPM
+        run: bash third/fvp/macos/setup.sh
+      - name: Restore macOS ONNX Runtime SDK
+        id: macos-ort-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/depth-native/ort-reduced-1.31.0/dist
+          key: ${{ runner.os }}-${{ runner.arch }}-onnxruntime-${{ hashFiles('third/depth-native/prepare-product-macos.sh', 'third/depth-native/build-reduced-macos.sh', 'third/depth-native/package_reduced.py', 'third/depth-native/required_operators.config') }}
+      - name: Build CPU depth runtime
+        if: steps.macos-ort-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash third/depth-native/prepare-product-macos.sh
+      - name: Verify macOS ONNX Runtime SDK
+        shell: bash
+        run: |
+          sdk=build/depth-native/ort-reduced-1.31.0/dist
+          test -f "$sdk/include/onnxruntime_cxx_api.h"
+          test -f "$sdk/LICENSE"
+          test -f "$sdk/ThirdPartyNotices.txt"
+          test "$(lipo -archs "$sdk/lib/libonnxruntime.dylib")" = arm64
+          codesign --verify --strict "$sdk/lib/libonnxruntime.dylib"
+      - name: Save macOS ONNX Runtime SDK
+        if: steps.macos-ort-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/depth-native/ort-reduced-1.31.0/dist
+          key: ${{ steps.macos-ort-cache.outputs.cache-primary-key }}
+      - name: Build macOS DMG and ZIP
+        run: |
+          fastforge release --name release --jobs macos-dmg --skip-clean
+          fastforge release --name release --jobs macos-zip --skip-clean
+      - name: Upload macOS assets to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          files=(dist/**/*-macos-arm64.dmg dist/**/*-macos-arm64.zip)
+          if [[ ${#files[@]} -lt 2 ]]; then
+            echo "Expected macOS DMG and ZIP in dist/, found: ${files[*]:-none}"
+            exit 1
+          fi
+          gh release upload "$TAG" --repo "${{ github.repository }}" "${files[@]}" --clobber
+
+  build-windows:
+    name: 构建 Windows (x64 Setup EXE)
+    needs: prepare
+    if: |
+      needs.prepare.outputs.skip != 'true' &&
+      (needs.prepare.outputs.platform == 'all' || needs.prepare.outputs.platform == 'windows')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+      - name: Enable Git long paths for Flutter SDK checkout
+        shell: pwsh
+        run: git config --system core.longpaths true
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: dart pub global activate fastforge ${{ env.FASTFORGE_VERSION }}
+      - name: Install packaging tools
+        shell: bash
+        run: choco install innosetup --no-progress
+      - name: Download Chinese language file for Inno Setup
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl" -OutFile "C:\Program Files (x86)\Inno Setup 6\Languages\ChineseSimplified.isl"
+      - name: Download VC++ redistributable
+        shell: bash
+        run: |
+          curl --fail --location --retry 3 -o windows/packaging/exe/vc_redist.x64.exe \
+            "https://aka.ms/vc14/vc_redist.x64.exe"
+      - name: Stamp version and disable sqlite3 system hooks
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_NUM: ${{ github.run_number }}
+        run: |
+          python3 << 'EOF'
+          import os, re
+          ver = os.environ['VERSION'].strip()
+          build = os.environ['BUILD_NUM'].strip()
+          with open('pubspec.yaml', 'r', encoding='utf-8') as f:
+              lines = f.readlines()
+          in_hooks = False
+          out_lines = []
+          for line in lines:
+              if line.startswith('version:'):
+                  out_lines.append(f'version: {ver}+{build}\n')
+              elif line.startswith('hooks:'):
+                  in_hooks = True
+                  out_lines.append('# ' + line)
+              elif in_hooks and (line.startswith('  ') or line.startswith('    ') or line.startswith('      ')):
+                  out_lines.append('# ' + line)
+              else:
+                  in_hooks = False
+                  out_lines.append(line)
+          with open('pubspec.yaml', 'w', encoding='utf-8') as f:
+              f.writelines(out_lines)
+          with open('lib/shared/app_config.dart', 'r', encoding='utf-8') as f:
+              app_cfg = f.read()
+          app_cfg = re.sub(r"^const appVersion = '[^']*';", f"const appVersion = '{ver}';", app_cfg, flags=re.MULTILINE)
+          with open('lib/shared/app_config.dart', 'w', encoding='utf-8') as f:
+              f.write(app_cfg)
+          EOF
+          rm -rf .dart_tool/hooks_runner/sqlite3
+      - run: flutter pub get
+      - name: Restore Windows ONNX Runtime SDK
+        id: windows-ort-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/depth-native/ort-sdk-windows-x64
+          key: ${{ runner.os }}-x64-onnxruntime-${{ hashFiles('third/depth-native/prepare-product-windows.ps1', 'third/depth-native/required_operators.config') }}
+      - name: Build CPU depth runtime
+        run: ./third/depth-native/prepare-product-windows.ps1
+      - name: Save Windows ONNX Runtime SDK
+        if: steps.windows-ort-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/depth-native/ort-sdk-windows-x64
+          key: ${{ steps.windows-ort-cache.outputs.cache-primary-key }}
+      - name: Build Windows installer
+        run: fastforge release --name release --jobs windows-exe --skip-clean
+      - name: Upload Windows installer to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          files=(dist/**/*-windows-setup.exe)
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "No Windows setup installer found in dist/"
+            exit 1
+          fi
+          gh release upload "$TAG" --repo "${{ github.repository }}" "${files[@]}" --clobber
+
+  build-android:
+    name: 构建 Android (arm64 APK)
+    needs: prepare
+    if: |
+      needs.prepare.outputs.skip != 'true' &&
+      (needs.prepare.outputs.platform == 'all' || needs.prepare.outputs.platform == 'android')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Configure release signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/release.keystore
+            cat > android/key.properties <<EOF
+          storeFile=release.keystore
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=$ANDROID_KEY_PASSWORD
+          EOF
+          else
+            echo "::warning::ANDROID_KEYSTORE_* secrets not configured; generating an ephemeral PKCS12 keystore for this build."
+            rm -f android/release.keystore android/key.properties
+            ephemeral_pass="reveric-ci-$(openssl rand -hex 12)"
+            keytool -genkeypair \
+              -v \
+              -storetype PKCS12 \
+              -keystore android/release.keystore \
+              -storepass "$ephemeral_pass" \
+              -keypass "$ephemeral_pass" \
+              -alias reveric \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Reveric CI, OU=OpenSource, O=Reveric, L=Shanghai, ST=Shanghai, C=CN"
+            cat > android/key.properties <<EOF
+          storeFile=release.keystore
+          storePassword=$ephemeral_pass
+          keyAlias=reveric
+          keyPassword=$ephemeral_pass
+          EOF
+          fi
+      - name: Stamp appVersion and build APK
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_NUM: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          python3 - "$VERSION" <<'EOF'
+          import re, sys
+          ver = sys.argv[1]
+          with open('lib/shared/app_config.dart', 'r', encoding='utf-8') as f:
+              app_cfg = f.read()
+          app_cfg = re.sub(r"^const appVersion = '[^']*';", f"const appVersion = '{ver}';", app_cfg, flags=re.MULTILINE)
+          with open('lib/shared/app_config.dart', 'w', encoding='utf-8') as f:
+              f.write(app_cfg)
+          EOF
+          ./build-android.sh "${VERSION}+${BUILD_NUM}"
+          src_apk="dist/${VERSION}/reveric-android-arm64-v8a-v${VERSION}.apk"
+          dest_apk="dist/${VERSION}/reveric-${VERSION}-android-arm64.apk"
+          if [[ -f "$src_apk" && "$src_apk" != "$dest_apk" ]]; then
+            mv "$src_apk" "$dest_apk"
+          fi
+          test -f "$dest_apk"
+      - name: Upload Android APK to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          apk="dist/${VERSION}/reveric-${VERSION}-android-arm64.apk"
+          gh release upload "$TAG" --repo "${{ github.repository }}" "$apk" --clobber
+
+  build-linux:
+    name: 构建 Linux (x64 ZIP)
+    needs: prepare
+    if: |
+      needs.prepare.outputs.skip != 'true' &&
+      (needs.prepare.outputs.platform == 'all' || needs.prepare.outputs.platform == 'linux')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.prepare.outputs.commit_sha }}
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang cmake ninja-build pkg-config patchelf \
+            libgtk-3-dev libjson-glib-dev liblzma-dev libstdc++-12-dev \
+            libx11-dev libxi-dev \
+            xz-utils zstd
+      - run: dart pub global activate fastforge ${{ env.FASTFORGE_VERSION }}
+      - name: Stamp version and disable sqlite3 system hooks
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_NUM: ${{ github.run_number }}
+        run: |
+          python3 << 'EOF'
+          import os, re
+          ver = os.environ['VERSION'].strip()
+          build = os.environ['BUILD_NUM'].strip()
+          with open('pubspec.yaml', 'r', encoding='utf-8') as f:
+              lines = f.readlines()
+          in_hooks = False
+          out_lines = []
+          for line in lines:
+              if line.startswith('version:'):
+                  out_lines.append(f'version: {ver}+{build}\n')
+              elif line.startswith('hooks:'):
+                  in_hooks = True
+                  out_lines.append('# ' + line)
+              elif in_hooks and (line.startswith('  ') or line.startswith('    ') or line.startswith('      ')):
+                  out_lines.append('# ' + line)
+              else:
+                  in_hooks = False
+                  out_lines.append(line)
+          with open('pubspec.yaml', 'w', encoding='utf-8') as f:
+              f.writelines(out_lines)
+          with open('lib/shared/app_config.dart', 'r', encoding='utf-8') as f:
+              app_cfg = f.read()
+          app_cfg = re.sub(r"^const appVersion = '[^']*';", f"const appVersion = '{ver}';", app_cfg, flags=re.MULTILINE)
+          with open('lib/shared/app_config.dart', 'w', encoding='utf-8') as f:
+              f.write(app_cfg)
+          EOF
+          rm -rf .dart_tool/hooks_runner/sqlite3
+      - name: Restore bundled FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: linux/ffmpeg/.cache
+          key: linux-ffmpeg-kit-${{ hashFiles('linux/ffmpeg/complete_kit.py') }}
+      - name: Restore MDK Linux SDK
+        uses: actions/cache@v4
+        with:
+          path: |
+            third/fvp/linux/mdk-sdk
+            third/fvp/linux/mdk-sdk-linux-x64.tar.xz
+          key: mdk-linux-${{ hashFiles('third/fvp/cmake/deps.cmake') }}
+      - run: flutter pub get
+      - name: Build Linux archive
+        run: fastforge release --name release --jobs linux-zip --skip-clean
+      - name: Upload Linux archive to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          files=(dist/**/*-linux.zip)
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "No Linux archive found in dist/"
+            exit 1
+          fi
+          gh release upload "$TAG" --repo "${{ github.repository }}" "${files[@]}" --clobber
+
+  publish-release:
+    name: 标记 Latest 正式发布
+    needs: [prepare, build-macos, build-windows, build-android, build-linux]
+    if: always() && needs.prepare.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify build job results
+        shell: bash
+        env:
+          RES_MACOS: ${{ needs.build-macos.result }}
+          RES_WINDOWS: ${{ needs.build-windows.result }}
+          RES_ANDROID: ${{ needs.build-android.result }}
+          RES_LINUX: ${{ needs.build-linux.result }}
+        run: |
+          set -euo pipefail
+          for result in "$RES_MACOS" "$RES_WINDOWS" "$RES_ANDROID" "$RES_LINUX"; do
+            if [[ "$result" == "failure" || "$result" == "cancelled" ]]; then
+              echo "::error::One or more platform build jobs failed ($RES_MACOS / $RES_WINDOWS / $RES_ANDROID / $RES_LINUX)."
+              exit 1
+            fi
+          done
+
+      - name: Promote release to Latest (non-prerelease)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          # 提升为正式 Latest Release，使 GitHub API /releases/latest（客户端检查更新与 Sub2API 工作台下载页）直接命中本版本。
+          gh release edit "$TAG" --repo "${{ github.repository }}" --prerelease=false --latest
+          latest_tag="$(gh api "repos/${{ github.repository }}/releases/latest" --jq '.tag_name')"
+          if [[ "$latest_tag" != "$TAG" ]]; then
+            echo "::error::Expected /releases/latest to be $TAG, got $latest_tag"
+            exit 1
+          fi
+          {
+            echo "## Reveric 发布完成：\`$TAG\`"
+            echo ""
+            gh release view "$TAG" --repo "${{ github.repository }}" --json assets \
+              --jq '["| 安装包 | 大小 (Bytes) |", "| --- | --- |"] + (.assets | map("| `\(.name)` | \(.size) |")) | .[]'
+          } >> "$GITHUB_STEP_SUMMARY"

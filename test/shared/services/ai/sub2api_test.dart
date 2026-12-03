@@ -1,8 +1,11 @@
-// 职责: 验证 Sub2API 标准模型分桶、媒体协议、JWT 与站点账号取钥及跨平台设置面板交互。
+// 职责: 验证 Sub2API 标准模型分桶、媒体协议、一次性票据深链自动接入、JWT 与站点账号取钥及跨平台设置面板交互。
 // 关联文件:
 //   lib/shared/services/ai/sub2api_connection.dart
+//   lib/shared/services/ai/sub2api_connect_orchestrator.dart
+//   lib/shared/services/app_deep_links.dart
 //   lib/shared/services/ai/new_api.dart
 //   lib/shared/widgets/settings/sub2api_connection_section.dart
+//   lib/shared/widgets/settings/sub2api_deep_link_host.dart
 //   lib/shared/widgets/settings/provider_config_panel.dart
 //   lib/shared/localization/locale_keys.dart
 //   assets/translations/en/provider.json
@@ -12,6 +15,7 @@
 //   .agents/rules/i18n.md
 //   .agents/rules/testing.md
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -19,6 +23,7 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:reveric/shared/components/reveric_button.dart';
@@ -28,15 +33,18 @@ import 'package:reveric/shared/models/ai_provider.dart';
 import 'package:reveric/shared/models/audio/request.dart';
 import 'package:reveric/shared/models/video/request.dart';
 import 'package:reveric/shared/models/video/task_result.dart';
+import 'package:reveric/shared/providers/settings_providers.dart';
 import 'package:reveric/shared/services/ai/image.dart';
 import 'package:reveric/shared/services/ai/new_api.dart';
 import 'package:reveric/shared/services/ai/sub2api_connection.dart';
+import 'package:reveric/shared/services/app_deep_links.dart';
 import 'package:reveric/shared/theme/theme.dart';
 import 'package:reveric/shared/utils/storage_paths.dart';
 import 'package:reveric/shared/widgets/settings/provider_config_panel.dart';
 import 'package:reveric/shared/widgets/settings/provider_overview.dart';
 import 'package:reveric/shared/widgets/settings/provider_type_picker.dart';
 import 'package:reveric/shared/widgets/settings/sub2api_connection_section.dart';
+import 'package:reveric/shared/widgets/settings/sub2api_deep_link_host.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _sampleJwt =
@@ -643,5 +651,366 @@ void main() {
       variant: TargetPlatformVariant.only(platform),
       timeout: const Timeout(Duration(minutes: 1)),
     );
+  }
+
+  test(
+    'parseSub2apiConnectUri and redeemLaunchTicket validate schemes, tickets and errors',
+    () async {
+      final ticketHex = 'a1b2c3d4' * 8;
+      final primary = parseSub2apiConnectUri(
+        Uri.parse(
+          'ai.reveric://sub2api/connect?origin=https%3A%2F%2Fhub.example%2Fworkbench&ticket=$ticketHex',
+        ),
+      );
+      expect(primary, isA<Sub2apiTicketConnectIntent>());
+      expect(
+        (primary as Sub2apiTicketConnectIntent).siteOrigin,
+        'https://hub.example',
+      );
+      expect(primary.ticket, ticketHex);
+
+      final alias = parseSub2apiConnectUri(
+        Uri.parse(
+          'reveric://sub2api/connect?origin=https%3A%2F%2Fhub.example&ticket=$ticketHex&name=MyHub',
+        ),
+      );
+      expect(alias, isA<Sub2apiTicketConnectIntent>());
+      expect((alias as Sub2apiTicketConnectIntent).name, 'MyHub');
+
+      final direct = parseSub2apiConnectUri(
+        Uri.parse(
+          'ai.reveric://sub2api/connect?base_url=https%3A%2F%2Fhub.example&api_key=sk-direct-123&name=DirectHub',
+        ),
+      );
+      expect(direct, isA<Sub2apiDirectConnectIntent>());
+      expect(
+        (direct as Sub2apiDirectConnectIntent).gatewayBaseUrl,
+        'https://hub.example/v1',
+      );
+      expect(direct.apiKey, 'sk-direct-123');
+      expect(direct.name, 'DirectHub');
+
+      // 拒绝非法协议、过短票据或误把原始 JWT 当直传密钥
+      expect(
+        parseSub2apiConnectUri(
+          Uri.parse('https://hub.example/sub2api/connect?ticket=$ticketHex'),
+        ),
+        isNull,
+      );
+      expect(
+        parseSub2apiConnectUri(
+          Uri.parse(
+            'ai.reveric://sub2api/connect?origin=https%3A%2F%2Fhub.example&ticket=short',
+          ),
+        ),
+        isNull,
+      );
+      expect(
+        parseSub2apiConnectUri(
+          Uri.parse(
+            'ai.reveric://sub2api/connect?base_url=https%3A%2F%2Fhub.example&api_key=$_sampleJwt',
+          ),
+        ),
+        isNull,
+      );
+
+      var redeemCalls = 0;
+      final client = Sub2apiConnectionClient(
+        httpClient: MockClient((request) async {
+          expect(request.method, 'POST');
+          expect(
+            request.url.toString(),
+            'https://hub.example/api/v1/workbench/redeem-ticket',
+          );
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          redeemCalls++;
+          if (redeemCalls == 1) {
+            expect(body['ticket'], ticketHex);
+            return _json({
+              'code': 0,
+              'message': 'success',
+              'data': {
+                'site_name': 'Matrix Hub',
+                'site_origin': 'https://hub.example',
+                'gateway_base_url': 'https://gw.hub.example',
+                'api_key': 'sk-redeemed-key-001',
+                'key_name': 'Reveric Default',
+                'auto_group': true,
+                'component_default': true,
+              },
+            });
+          }
+          return _json({
+            'code': 41001,
+            'message': 'ticket already redeemed',
+          }, 410);
+        }),
+      );
+
+      final redeemed = await client.redeemLaunchTicket(
+        siteOrigin: 'https://hub.example/workbench',
+        ticket: ticketHex,
+      );
+      expect(redeemed.siteName, 'Matrix Hub');
+      expect(redeemed.siteOrigin, 'https://hub.example');
+      expect(redeemed.gatewayBaseUrl, 'https://gw.hub.example/v1');
+      expect(redeemed.apiKey, 'sk-redeemed-key-001');
+      expect(redeemed.keyName, 'Reveric Default');
+      expect(redeemed.autoGroup, isTrue);
+      expect(redeemed.componentDefault, isTrue);
+
+      await expectLater(
+        () => client.redeemLaunchTicket(
+          siteOrigin: 'https://hub.example',
+          ticket: ticketHex,
+        ),
+        throwsA(
+          isA<Sub2apiConnectionException>().having(
+            (e) => e.kind,
+            'kind',
+            Sub2apiConnectionErrorKind.ticket_expired,
+          ),
+        ),
+      );
+    },
+  );
+
+  testWidgets(
+    'Sub2apiDeepLinkHost redeems launch ticket, syncs multimodal models, sets first default chat model and updates in place on reconnect',
+    (tester) async {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final linkStream = StreamController<Uri>.broadcast();
+      final ticket1 = '11223344' * 8;
+      final ticket2 = '55667788' * 8;
+      final expiredTicket = 'deadbeef' * 8;
+      final router = AppDeepLinkRouter(
+        getInitialLink: () async => Uri.parse(
+          'ai.reveric://sub2api/connect?origin=https%3A%2F%2Fhub.example&ticket=$ticket1',
+        ),
+        uriLinkStream: linkStream.stream,
+      );
+      addTearDown(() async {
+        await router.dispose();
+        await linkStream.close();
+      });
+
+      final mockHttp = MockClient((request) async {
+        if (request.url.path == '/api/v1/workbench/redeem-ticket') {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final ticket = body['ticket'] as String?;
+          if (ticket == ticket1) {
+            return _json({
+              'code': 0,
+              'data': {
+                'site_name': 'Acme Sub2API',
+                'site_origin': 'https://hub.example',
+                'gateway_base_url': 'https://gw.hub.example/v1',
+                'api_key': 'sk-ticket-first',
+                'key_name': 'Workbench 1',
+                'auto_group': true,
+                'component_default': true,
+              },
+            });
+          }
+          if (ticket == ticket2) {
+            return _json({
+              'code': 0,
+              'data': {
+                'site_name': 'Acme Sub2API',
+                'site_origin': 'https://hub.example',
+                'gateway_base_url': 'https://gw.hub.example',
+                'api_key': 'sk-ticket-second',
+                'key_name': 'Workbench 2',
+                'auto_group': true,
+                'component_default': true,
+              },
+            });
+          }
+          return _json({'code': 400, 'message': 'ticket expired'}, 410);
+        }
+        if (request.url.path == '/v1/models') {
+          final auth = request.headers['authorization'] ?? '';
+          if (auth == 'Bearer sk-ticket-first') {
+            return _json({
+              'object': 'list',
+              'data': [
+                {'id': 'gpt-5.4', 'object': 'model'},
+                {'id': 'claude-sonnet-4-6', 'object': 'model'},
+                {'id': 'gpt-image-1', 'object': 'model'},
+                {'id': 'sora-2', 'object': 'model'},
+                {'id': 'grok-voice', 'object': 'model'},
+              ],
+            });
+          }
+          return _json({
+            'object': 'list',
+            'data': [
+              {'id': 'gemini-2.5-pro', 'object': 'model'},
+              {'id': 'gpt-5.4', 'object': 'model'},
+            ],
+          });
+        }
+        throw StateError('Unexpected URL: ${request.url}');
+      });
+
+      final fakeSettings = _InMemoryAppSettingsNotifier();
+      await router.ensureInitialized();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appSettingsNotifierProvider.overrideWith(() => fakeSettings),
+          ],
+          child: EasyLocalization(
+            supportedLocales: const [Locale('en'), Locale('zh', 'CN')],
+            path: 'assets/translations',
+            assetLoader: const MergingAssetLoader(),
+            startLocale: const Locale('en'),
+            fallbackLocale: const Locale('en'),
+            child: Builder(
+              builder: (ctx) => RevericTheme(
+                data: RevericThemeData.classic,
+                child: MaterialApp(
+                  navigatorKey: navigatorKey,
+                  locale: ctx.locale,
+                  supportedLocales: ctx.supportedLocales,
+                  localizationsDelegates: ctx.localizationDelegates,
+                  theme: RevericThemeData.classic.toThemeData(),
+                  home: Scaffold(
+                    body: Stack(
+                      children: [
+                        const Text('Home Ready'),
+                        Sub2apiDeepLinkHost(
+                          navigatorKey: navigatorKey,
+                          settingsReady: true,
+                          router: router,
+                          httpClient: mockHttp,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1) 冷启动票据自动新建 Sub2API 供应商、启用四模态模型并将首个对话模型设为默认
+      final afterFirst = fakeSettings.current.aiSettings;
+      final sub2Providers = afterFirst.providers
+          .where((p) => p.type == 'sub2api')
+          .toList();
+      expect(sub2Providers, hasLength(1));
+      final created = sub2Providers.single;
+      expect(created.name, 'Acme Sub2API');
+      expect(created.enabled, isTrue);
+      expect(created.baseUrl, 'https://gw.hub.example/v1');
+      expect(created.apiKey, 'sk-ticket-first');
+      expect(created.availableModels, ['claude-sonnet-4-6', 'gpt-5.4']);
+      expect(created.availableImageModels, ['gpt-image-1']);
+      expect(created.availableVideoModels, ['sora-2']);
+      expect(created.availableAudioModels, ['grok-voice']);
+      expect(afterFirst.defaultChatModelId, '${created.id}::claude-sonnet-4-6');
+      expect(
+        find.text('Connected to Acme Sub2API and synced 5 models.'),
+        findsOneWidget,
+      );
+
+      ScaffoldMessenger.of(navigatorKey.currentContext!).clearSnackBars();
+      await tester.pumpAndSettle();
+
+      // 2) 通过兼容别名 reveric:// 再次接入同一网关：就地更新同一供应商，不重复创建，保留已有默认对话模型
+      linkStream.add(
+        Uri.parse(
+          'reveric://sub2api/connect?origin=https%3A%2F%2Fhub.example&ticket=$ticket2',
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final afterSecond = fakeSettings.current.aiSettings;
+      final updatedProviders = afterSecond.providers
+          .where((p) => p.type == 'sub2api')
+          .toList();
+      expect(updatedProviders, hasLength(1));
+      expect(updatedProviders.single.id, created.id);
+      expect(updatedProviders.single.apiKey, 'sk-ticket-second');
+      expect(
+        updatedProviders.single.availableModels,
+        containsAll(['gemini-2.5-pro', 'gpt-5.4', 'claude-sonnet-4-6']),
+      );
+      expect(
+        afterSecond.defaultChatModelId,
+        '${created.id}::claude-sonnet-4-6',
+      );
+
+      ScaffoldMessenger.of(navigatorKey.currentContext!).clearSnackBars();
+      await tester.pumpAndSettle();
+
+      // 3) 过期票据弹出清晰错误提示且不破坏已保存配置
+      linkStream.add(
+        Uri.parse(
+          'ai.reveric://sub2api/connect?origin=https%3A%2F%2Fhub.example&ticket=$expiredTicket',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'This one-time connection ticket has expired or was already used. Click Connect in Sub2API Workbench again.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        fakeSettings.current.aiSettings
+            .findConfigById(created.id)!
+            .apiKey,
+        'sk-ticket-second',
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+    timeout: const Timeout(Duration(minutes: 1)),
+  );
+}
+
+class _InMemoryAppSettingsNotifier extends AppSettingsNotifier {
+  AppSettings current = AppSettings(
+    theme: AppTheme.classic,
+    themeMode: AppThemeMode.light,
+    language: 'en',
+    aiSettings: AiSettings.defaults(),
+  );
+
+  @override
+  Future<AppSettings> build() async => current;
+
+  @override
+  Future<String> addCustomProvider(AiProvider config) async {
+    current = current.copyWith(
+      aiSettings: current.aiSettings.addCustomConfig(config),
+    );
+    state = AsyncData(current);
+    return config.id;
+  }
+
+  @override
+  Future<void> setAiProviderConfig(AiProvider config) async {
+    current = current.copyWith(
+      aiSettings: current.aiSettings.updateConfig(config),
+    );
+    state = AsyncData(current);
+  }
+
+  @override
+  Future<void> setDefaultAiModelForKind(
+    AiModelKind kind,
+    String? optionId,
+  ) async {
+    current = current.copyWith(
+      aiSettings: current.aiSettings.setDefaultOptionId(kind, optionId),
+    );
+    state = AsyncData(current);
   }
 }

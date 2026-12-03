@@ -142,12 +142,18 @@ void main() {
     );
   });
 
-  test('GitHub release asset maps to the R2 object for the same tag', () {
+  test('GitHub release asset maps to the R2 object only for looplj/reveric', () {
     expect(
       githubReleaseMirrorUrl(
         'https://github.com/looplj/reveric/releases/download/v0.8.3/reveric-0.8.3-macos-arm64.zip',
       ),
       'https://downloads.reveric.app/releases/v0.8.3/reveric-0.8.3-macos-arm64.zip',
+    );
+    expect(
+      githubReleaseMirrorUrl(
+        'https://github.com/Mxucc/Server-reveric/releases/download/v0.10.8-g1a2b3c4/reveric-0.10.8-g1a2b3c4-macos-arm64.zip',
+      ),
+      isNull,
     );
     expect(
       githubReleaseMirrorUrl('https://example.com/releases/download/v1/a.zip'),
@@ -192,7 +198,7 @@ void main() {
     );
   });
 
-  test('Android still selects the arm64-v8a APK', () async {
+  test('Android selects both arm64-v8a and android-arm64 APKs', () async {
     final result = await check(
       [
         'app-2.0.0-android-x86_64.apk',
@@ -207,5 +213,66 @@ void main() {
       (result as UpdateAvailable).info.downloadUrl,
       endsWith('-android-arm64-v8a.apk'),
     );
+
+    final forkResult = await check(
+      [
+        'reveric-2.0.0-android-x86_64.apk',
+        'reveric-2.0.0-android-arm64.apk',
+      ],
+      platform: 'android',
+      abi: Abi.androidArm64,
+    );
+    expect(forkResult, isA<UpdateAvailable>());
+    expect(
+      (forkResult as UpdateAvailable).info.downloadUrl,
+      endsWith('-android-arm64.apk'),
+    );
   });
+
+  test(
+    'Mxucc/Server-reveric fork releases omit R2 fallback and compare -g<sha> versions',
+    () async {
+      expect(isNewerVersion('0.10.8-g1a2b3c4', '0.10.8'), isTrue);
+      expect(isNewerVersion('0.10.8-g9f8e7d6', '0.10.8-g1a2b3c4'), isTrue);
+      expect(isNewerVersion('0.10.8-g1a2b3c4+99', '0.10.8-g1a2b3c4+1'), isFalse);
+      expect(isNewerVersion('0.10.8', '0.10.8-g1a2b3c4'), isFalse);
+      expect(isNewerVersion('0.10.9', '0.10.8-g1a2b3c4'), isTrue);
+      expect(isNewerVersion('0.10.7-g9f8e7d6', '0.10.8'), isFalse);
+      expect(isNewerVersion('0.10.8', '0.10.8-rc.1'), isTrue);
+      expect(isNewerVersion('0.10.8-rc.1', '0.10.8'), isFalse);
+
+      final result = await http.runWithClient(
+        () => GitHubReleasesSource(
+          owner: 'Mxucc',
+          repo: 'Server-reveric',
+          operatingSystem: 'windows',
+          abi: Abi.windowsX64,
+        ).checkForUpdate('0.10.8'),
+        () => MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'tag_name': 'v0.10.8-g1a2b3c4',
+              'body': 'Sub2API one-click deep link support',
+              'assets': [
+                {
+                  'name': 'reveric-0.10.8-g1a2b3c4-windows-setup.exe',
+                  'size': 4096,
+                  'browser_download_url':
+                      'https://github.com/Mxucc/Server-reveric/releases/download/v0.10.8-g1a2b3c4/reveric-0.10.8-g1a2b3c4-windows-setup.exe',
+                },
+              ],
+            }),
+            200,
+          ),
+        ),
+      );
+      final info = (result as UpdateAvailable).info;
+      expect(info.version, '0.10.8-g1a2b3c4');
+      expect(
+        info.downloadUrl,
+        'https://github.com/Mxucc/Server-reveric/releases/download/v0.10.8-g1a2b3c4/reveric-0.10.8-g1a2b3c4-windows-setup.exe',
+      );
+      expect(info.fallbackDownloadUrl, isNull);
+    },
+  );
 }

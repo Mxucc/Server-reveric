@@ -1,7 +1,11 @@
-// 职责: 单实例服务 — 通过文件锁确保仅运行一个应用实例，并为后启动实例提供唤起主窗口的 IPC 通道
+// 职责: 单实例服务 — 通过文件锁确保仅运行一个应用实例，并为后启动实例提供唤起主窗口与转发深链的 IPC 通道。
 // 关联文件:
 //   lib/main.dart
+//   lib/shared/services/app_deep_links.dart
 //   lib/shared/services/system_tray_service.dart
+// 遵循的 Rules:
+//   .agents/rules/code-style.md
+//   .agents/rules/error-handling.md
 
 import 'dart:async';
 import 'dart:convert';
@@ -20,13 +24,23 @@ class SingleInstanceService {
   static RandomAccessFile? _lockFile;
   static ServerSocket? _activationServer;
   static Future<void> Function()? _onActivate;
+  static void Function(Uri uri)? _onDeepLink;
+  static final List<Uri> _pendingDeepLinks = <Uri>[];
+  static Uri? _deferredColdStartUri;
+  static Uri? _lastColdStartDeliveredUri;
   static bool _stopping = false;
   static Future<void>? _unlocking;
   static Object? _lockError;
 
-  /// 后启动实例请求唤起主窗口时发送的单行命令。
+  /// 后启动实例请求唤起主窗口时发送的单行命令前缀。
   @visibleForTesting
   static const String activateCommand = 'show';
+
+  /// 允许通过命令行或单实例 IPC 转发的自定义协议白名单。
+  static const Set<String> supportedDeepLinkSchemes = {'ai.reveric', 'reveric'};
+
+  static final RegExp _controlChars = RegExp(r'[\x00-\x1F\x7F]');
+  static final RegExp _whitespace = RegExp(r'\s');
 
   static String get _buildMode {
     if (kReleaseMode) {
@@ -52,6 +66,44 @@ class SingleInstanceService {
 
   @visibleForTesting
   static int? get activePort => _activationServer?.port;
+
+  /// 从进程启动参数中提取首个合法的自定义协议深链，拒绝控制字符与协议注入。
+  static Uri? extractDeepLinkUri(Iterable<String> arguments) {
+    for (final raw in arguments) {
+      if (raw.isEmpty || raw.length > 4096 || _controlChars.hasMatch(raw)) {
+        continue;
+      }
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty || _whitespace.hasMatch(trimmed)) {
+        continue;
+      }
+      final uri = Uri.tryParse(trimmed);
+      if (uri == null) {
+        continue;
+      }
+      final scheme = uri.scheme.toLowerCase();
+      if (!supportedDeepLinkSchemes.contains(scheme) ||
+          uri.host.isEmpty ||
+          uri.hasPort ||
+          uri.userInfo.isEmpty == false) {
+        continue;
+      }
+      return uri.replace(scheme: scheme, host: uri.host.toLowerCase());
+    }
+    return null;
+  }
+
+  /// 校验单实例 IPC 待发送的深链，确保序列化后仍为单行安全命令。
+  static Uri? sanitizeDeepLinkUri(Uri? uri) {
+    if (uri == null) {
+      return null;
+    }
+    return extractDeepLinkUri([uri.toString()]);
+  }
+
+  static String _redactUriForLog(Uri uri) {
+    return '${uri.scheme}://${uri.host}${uri.path}';
+  }
 
   static bool tryLock() {
     try {
@@ -137,6 +189,70 @@ class SingleInstanceService {
   /// 注册唤起主窗口的回调；窗口就绪后由应用入口注入。
   static set onActivate(Future<void> Function()? callback) {
     _onActivate = callback;
+    if (callback != null && !_stopping) {
+      final deferred = _deferredColdStartUri;
+      _deferredColdStartUri = null;
+      if (deferred != null) {
+        _lastColdStartDeliveredUri = deferred;
+        _deliverDeepLink(deferred);
+      }
+    }
+  }
+
+  /// 注册接收后启动实例转发深链的回调；注册前到达的深链会暂存并立即回放。
+  static set onDeepLink(void Function(Uri uri)? callback) {
+    _onDeepLink = callback;
+    if (callback != null && _pendingDeepLinks.isNotEmpty) {
+      final queued = List<Uri>.of(_pendingDeepLinks);
+      _pendingDeepLinks.clear();
+      for (final uri in queued) {
+        _invokeDeepLinkCallback(callback, uri);
+      }
+    }
+  }
+
+  static void _deliverDeepLink(Uri uri) {
+    final callback = _onDeepLink;
+    if (callback != null) {
+      _invokeDeepLinkCallback(callback, uri);
+      return;
+    }
+    if (_pendingDeepLinks.isEmpty || _pendingDeepLinks.last != uri) {
+      _pendingDeepLinks.add(uri);
+    }
+  }
+
+  static void _invokeDeepLinkCallback(
+    void Function(Uri uri) callback,
+    Uri uri,
+  ) {
+    try {
+      callback(uri);
+    } catch (error, stackTrace) {
+      _log.error(
+        'Deep link callback failed target=${_redactUriForLog(uri)}',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+  }
+
+  static ({bool valid, Uri? uri}) _parseActivationLine(String rawLine) {
+    if (_controlChars.hasMatch(rawLine)) {
+      return (valid: false, uri: null);
+    }
+    final line = rawLine.trim();
+    if (line == activateCommand) {
+      return (valid: true, uri: null);
+    }
+    if (line.startsWith('$activateCommand ')) {
+      final payload = line.substring(activateCommand.length + 1).trim();
+      final uri = extractDeepLinkUri([payload]);
+      if (uri != null) {
+        return (valid: true, uri: uri);
+      }
+    }
+    return (valid: false, uri: null);
   }
 
   static Future<void> _serveActivationRequests(
@@ -170,19 +286,38 @@ class SingleInstanceService {
           .transform(const LineSplitter())
           .first
           .timeout(const Duration(seconds: 2));
-      if (line.trim() != activateCommand) {
+      final parsed = _parseActivationLine(line);
+      if (!parsed.valid) {
         return;
       }
+      final forwardedUri = parsed.uri;
       final callback = _onActivate;
       if (callback == null || _stopping) {
+        if (!_stopping && forwardedUri != null) {
+          _deferredColdStartUri = forwardedUri;
+        }
         // 让请求方区分启动未就绪和退出中；不再丢弃请求后宣称成功。
         socket.writeln(_stopping ? 'exiting' : 'not_ready');
         await socket.flush();
         return;
       }
+      if (forwardedUri != null) {
+        _deferredColdStartUri = null;
+      }
       _log.checkpoint('activation received pid=$pid stage=show_window');
       stage = 'window_show';
       await callback().timeout(const Duration(seconds: 2));
+      if (forwardedUri != null) {
+        if (_lastColdStartDeliveredUri == forwardedUri) {
+          _lastColdStartDeliveredUri = null;
+        } else {
+          _lastColdStartDeliveredUri = null;
+          _log.info(
+            'Activation forwarded deep link target=${_redactUriForLog(forwardedUri)}',
+          );
+          _deliverDeepLink(forwardedUri);
+        }
+      }
       stage = 'ack_write';
       socket.writeln('shown');
       await socket.flush();
@@ -219,7 +354,12 @@ class SingleInstanceService {
   static Future<InstanceActivationResult> notifyRunningInstance({
     Duration timeout = const Duration(seconds: 5),
     StartupFailureReporter? failureReporter,
+    Uri? deepLinkUri,
   }) async {
+    final sanitizedUri = sanitizeDeepLinkUri(deepLinkUri);
+    final wireCommand = sanitizedUri == null
+        ? activateCommand
+        : '$activateCommand $sanitizedUri';
     final deadline = DateTime.now().add(timeout);
     int? unreachablePort;
     var reason = 'port_missing';
@@ -257,7 +397,7 @@ class SingleInstanceService {
             port,
             timeout: const Duration(milliseconds: 500),
           );
-          socket.writeln(activateCommand);
+          socket.writeln(wireCommand);
           await socket.flush();
           reason = 'ack_timeout';
           final response = await utf8.decoder
@@ -343,6 +483,10 @@ class SingleInstanceService {
   });
 
   static Future<void> _unlock() async {
+    _onDeepLink = null;
+    _pendingDeepLinks.clear();
+    _deferredColdStartUri = null;
+    _lastColdStartDeliveredUri = null;
     // 抢锁失败的第二实例不能删除真正持锁实例的端口文件。
     if (_lockFile == null && _activationServer == null) {
       return;

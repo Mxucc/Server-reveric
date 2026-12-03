@@ -24,7 +24,8 @@ final _log = AppLogger.forModule('GitHubReleases');
 
 const releaseDownloadMirrorOrigin = 'https://downloads.reveric.app';
 
-/// 把 GitHub Release 资源地址换成 R2 上的同名对象。无法识别时返回 null。
+/// 把上游官方仓库（`looplj/reveric`）的 GitHub Release 资源地址换成 R2 同名镜像；
+/// 其它开源衍生仓库（如 `Mxucc/Server-reveric`）未同步到该私有桶，统一返回 null。
 String? githubReleaseMirrorUrl(String downloadUrl) {
   final uri = Uri.tryParse(downloadUrl);
   if (uri == null || uri.host != 'github.com') {
@@ -32,7 +33,9 @@ String? githubReleaseMirrorUrl(String downloadUrl) {
   }
   final segments = uri.pathSegments;
   final downloadIndex = segments.indexOf('download');
-  if (downloadIndex < 2 ||
+  if (downloadIndex != 3 ||
+      segments[0].toLowerCase() != 'looplj' ||
+      segments[1].toLowerCase() != 'reveric' ||
       segments[downloadIndex - 1] != 'releases' ||
       downloadIndex + 2 >= segments.length) {
     return null;
@@ -170,7 +173,8 @@ class GitHubReleasesSource implements UpdateSource {
       return name.endsWith('.exe') && name.contains('setup');
     }
     if (_operatingSystem == 'android') {
-      return name.endsWith('.apk') && name.contains('arm64-v8a');
+      return name.endsWith('.apk') &&
+          (name.contains('arm64-v8a') || name.contains('android-arm64'));
     }
     return name.endsWith('.zip');
   }
@@ -180,7 +184,7 @@ class GitHubReleasesSource implements UpdateSource {
       'macos' => ['macos'],
       'windows' => ['windows', 'win'],
       'linux' => ['linux', 'ubuntu', 'appimage'],
-      'android' => ['arm64-v8a', 'android', 'apk'],
+      'android' => ['arm64-v8a', 'android-arm64', 'android', 'apk'],
       _ => [],
     };
   }

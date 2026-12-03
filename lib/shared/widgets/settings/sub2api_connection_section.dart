@@ -75,6 +75,8 @@ String sub2apiConnectionErrorText(
   final key = switch (error.kind) {
     Sub2apiConnectionErrorKind.invalid_site_url =>
       LocaleKeys.providerSub2apiErrorInvalidSiteUrl,
+    Sub2apiConnectionErrorKind.invalid_deep_link =>
+      LocaleKeys.providerSub2apiErrorInvalidDeeplink,
     Sub2apiConnectionErrorKind.invalid_credentials ||
     Sub2apiConnectionErrorKind.auth_failed =>
       LocaleKeys.providerSub2apiErrorAuthFailed,
@@ -84,6 +86,8 @@ String sub2apiConnectionErrorText(
       LocaleKeys.providerSub2apiErrorInvalidTwoFactor,
     Sub2apiConnectionErrorKind.captcha_required =>
       LocaleKeys.providerSub2apiErrorCaptchaRequired,
+    Sub2apiConnectionErrorKind.ticket_expired =>
+      LocaleKeys.providerSub2apiErrorTicketExpired,
     Sub2apiConnectionErrorKind.create_key_rejected =>
       LocaleKeys.providerSub2apiErrorCreateKeyRejected,
     Sub2apiConnectionErrorKind.rate_limited =>

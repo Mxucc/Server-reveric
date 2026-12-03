@@ -4,8 +4,10 @@
 //   lib/shared/providers/settings_providers.dart
 //   lib/shared/services/app_initialization.dart
 //   lib/shared/widgets/app_startup_gate.dart
+//   lib/shared/services/app_deep_links.dart
 //   lib/shared/services/single_instance_service.dart
 //   lib/shared/services/system_tray_service.dart
+//   lib/shared/widgets/settings/sub2api_deep_link_host.dart
 //   lib/shared/services/crash_reporting/crash_sentinel.dart
 //   lib/shared/services/crash_reporting/native_crash_reporting.dart
 //   lib/shared/logger/log_manager.dart
@@ -73,8 +75,10 @@ import 'shared/services/crash_reporting/native_crash_reporting.dart';
 import 'shared/logger/log_manager.dart';
 import 'shared/logger/flutter_error_logger.dart';
 import 'shared/logger/startup_failure_reporter.dart';
+import 'shared/services/app_deep_links.dart';
 import 'shared/services/single_instance_service.dart';
 import 'shared/services/system_notification_service.dart';
+import 'shared/widgets/settings/sub2api_deep_link_host.dart';
 import 'shared/providers/ai_mode_processing.dart';
 import 'shared/services/system_tray_service.dart';
 import 'shared/services/window_state_service.dart';
@@ -99,7 +103,7 @@ const _kStartupShowDelay = Duration(milliseconds: 800);
 bool get _isDesktopPlatform =>
     Platform.isMacOS || Platform.isWindows || Platform.isLinux;
 
-Future<void> main() async {
+Future<void> main([List<String> args = const []]) async {
   _launchStopwatch.start();
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -131,7 +135,7 @@ Future<void> main() async {
   };
 
   try {
-    await _startApplication();
+    await _startApplication(args);
   } catch (error, stackTrace) {
     _log.error(
       'Application startup failed',
@@ -153,12 +157,17 @@ Future<void> main() async {
   }
 }
 
-Future<void> _startApplication() async {
+Future<void> _startApplication(List<String> args) async {
   // 启动里程碑用 checkpoint（立即落盘）：启动期原生崩溃会丢缓冲日志，
   // 崩溃后据此判断死在哪个初始化阶段。
   _log.checkpoint('MAIN START');
   WidgetsFlutterBinding.ensureInitialized();
   _log.checkpoint('WidgetsFlutterBinding initialized');
+
+  final launchDeepLink = SingleInstanceService.extractDeepLinkUri([
+    ...args,
+    ...Platform.executableArguments,
+  ]);
 
   if (Platform.isMacOS) {
     _initMacOSAboutMenuHandler();
@@ -173,7 +182,9 @@ Future<void> _startApplication() async {
       );
       // 关窗到托盘后用户只能通过应用图标再入：通知已运行实例唤起窗口再退出，
       // 否则第二实例静默退出，用户看到的就是"点了没反应"。
-      final activation = await SingleInstanceService.notifyRunningInstance();
+      final activation = await SingleInstanceService.notifyRunningInstance(
+        deepLinkUri: launchDeepLink,
+      );
       switch (activation) {
         case InstanceActivationResult.activated:
         case InstanceActivationResult.starting:
@@ -187,6 +198,9 @@ Future<void> _startApplication() async {
     }
     await SingleInstanceService.startActivationServer();
   }
+
+  AppDeepLinkRouter.instance.ingestColdStartUri(launchDeepLink);
+  unawaited(AppDeepLinkRouter.instance.ensureInitialized());
 
   // 崩溃哨兵与原生崩溃转储上报。必须放在单实例锁之后：
   // 第二实例会直接 exit(0)，不能误报崩溃，也不能误删运行中实例的 marker。
@@ -601,6 +615,7 @@ class MyApp extends ConsumerWidget {
           darkThemeData: darkTheme,
           home: home,
           uiTextScale: uiTextScale,
+          settingsReady: true,
         );
       },
     );
@@ -613,6 +628,7 @@ class MyApp extends ConsumerWidget {
     required RevericThemeData darkThemeData,
     required Widget home,
     required double uiTextScale,
+    bool settingsReady = false,
   }) {
     final flutterThemeMode = switch (themeMode) {
       AppThemeMode.light => ThemeMode.light,
@@ -663,6 +679,13 @@ class MyApp extends ConsumerWidget {
                       SettingsNavigationHost(
                         navigatorKey: SystemTrayService().navigatorKey,
                         mobile: _isMobilePlatform,
+                      ),
+                      Sub2apiDeepLinkHost(
+                        navigatorKey: SystemTrayService().navigatorKey,
+                        settingsReady: settingsReady,
+                        onActivateWindow: _isDesktopPlatform
+                            ? SystemTrayService().showMainWindow
+                            : null,
                       ),
                       if (home is MobileApp || home is NovelHomePage)
                         UpdateReminder(

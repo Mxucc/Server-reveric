@@ -3,6 +3,7 @@ name: Package
 on:
   push:
     tags: ['v*']
+    tags-ignore: ['v*-g*']
   workflow_dispatch:
     inputs:
       tag:
@@ -44,6 +45,8 @@ jobs:
       inputs.platform == 'all' ||
       inputs.platform == 'macos'
     runs-on: macos-latest
+    env:
+      HAS_CLOUDFLARE_R2: ${{ secrets.CLOUDFLARE_R2_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,6 +84,11 @@ jobs:
           content = re.sub(r'^version:.*', f'version: {ver}+{build}', content, flags=re.MULTILINE)
           with open('pubspec.yaml', 'w', encoding='utf-8') as f:
               f.write(content)
+          with open('lib/shared/app_config.dart', 'r', encoding='utf-8') as f:
+              app_cfg = f.read()
+          app_cfg = re.sub(r"^const appVersion = '[^']*';", f"const appVersion = '{ver}';", app_cfg, flags=re.MULTILINE)
+          with open('lib/shared/app_config.dart', 'w', encoding='utf-8') as f:
+              f.write(app_cfg)
           github_output = os.environ.get('GITHUB_OUTPUT')
           if github_output:
               with open(github_output, 'a', encoding='utf-8') as f:
@@ -174,6 +182,7 @@ jobs:
             dist/**/*-macos-arm64.dmg
             dist/**/*-macos-arm64.zip
       - name: Upload artifacts to R2
+        if: env.HAS_CLOUDFLARE_R2 == 'true'
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_R2_API_TOKEN }}
@@ -215,6 +224,8 @@ jobs:
       inputs.platform == 'all' ||
       inputs.platform == 'windows'
     runs-on: windows-latest
+    env:
+      HAS_CLOUDFLARE_R2: ${{ secrets.CLOUDFLARE_R2_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -264,6 +275,11 @@ jobs:
           content = re.sub(r'^version:.*', f'version: {ver}+{build}', content, flags=re.MULTILINE)
           with open('pubspec.yaml', 'w', encoding='utf-8') as f:
               f.write(content)
+          with open('lib/shared/app_config.dart', 'r', encoding='utf-8') as f:
+              app_cfg = f.read()
+          app_cfg = re.sub(r"^const appVersion = '[^']*';", f"const appVersion = '{ver}';", app_cfg, flags=re.MULTILINE)
+          with open('lib/shared/app_config.dart', 'w', encoding='utf-8') as f:
+              f.write(app_cfg)
           github_output = os.environ.get('GITHUB_OUTPUT')
           if github_output:
               with open(github_output, 'a', encoding='utf-8') as f:
@@ -326,6 +342,7 @@ jobs:
           files: |
             dist/**/*-setup.exe
       - name: Upload artifacts to R2
+        if: env.HAS_CLOUDFLARE_R2 == 'true'
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_R2_API_TOKEN }}
@@ -362,6 +379,8 @@ jobs:
       inputs.platform == 'all' ||
       inputs.platform == 'android'
     runs-on: ubuntu-latest
+    env:
+      HAS_CLOUDFLARE_R2: ${{ secrets.CLOUDFLARE_R2_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -382,7 +401,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      # 应用内更新会用 Release 中的 APK 覆盖安装，签名必须稳定；缺少 secrets 时直接失败，不发布 debug 签名包。
+      # 配置了 ANDROID_KEYSTORE_* 时使用固定签名以保证覆盖安装一致；未配置时生成临时 PKCS12 签名库供开源仓库免密构建。
       - name: Configure release signing
         shell: bash
         env:
@@ -391,19 +410,37 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            if [[ -z "${!name}" ]]; then
-              echo "::error::Missing secret $name"
-              exit 1
-            fi
-          done
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/release.keystore
-          cat > android/key.properties <<EOF
+          set -euo pipefail
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/release.keystore
+            cat > android/key.properties <<EOF
           storeFile=release.keystore
           storePassword=$ANDROID_KEYSTORE_PASSWORD
           keyAlias=$ANDROID_KEY_ALIAS
           keyPassword=$ANDROID_KEY_PASSWORD
           EOF
+          else
+            echo "::warning::ANDROID_KEYSTORE_* secrets not configured; generating an ephemeral PKCS12 keystore for this build."
+            rm -f android/release.keystore android/key.properties
+            ephemeral_pass="reveric-ci-$(openssl rand -hex 12)"
+            keytool -genkeypair \
+              -v \
+              -storetype PKCS12 \
+              -keystore android/release.keystore \
+              -storepass "$ephemeral_pass" \
+              -keypass "$ephemeral_pass" \
+              -alias reveric \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Reveric CI, OU=OpenSource, O=Reveric, L=Shanghai, ST=Shanghai, C=CN"
+            cat > android/key.properties <<EOF
+          storeFile=release.keystore
+          storePassword=$ephemeral_pass
+          keyAlias=reveric
+          keyPassword=$ephemeral_pass
+          EOF
+          fi
       - name: Resolve version from tag
         id: version
         shell: bash
@@ -416,8 +453,18 @@ jobs:
             echo "Release tag must start with 'v': $tag"
             exit 1
           fi
+          ver="${tag#v}"
+          python3 - "$ver" <<'EOF'
+          import re, sys
+          ver = sys.argv[1]
+          with open('lib/shared/app_config.dart', 'r', encoding='utf-8') as f:
+              app_cfg = f.read()
+          app_cfg = re.sub(r"^const appVersion = '[^']*';", f"const appVersion = '{ver}';", app_cfg, flags=re.MULTILINE)
+          with open('lib/shared/app_config.dart', 'w', encoding='utf-8') as f:
+              f.write(app_cfg)
+          EOF
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}+$BUILD_NUM" >> "$GITHUB_OUTPUT"
+          echo "version=${ver}+$BUILD_NUM" >> "$GITHUB_OUTPUT"
       # build-android.sh 负责写入版本号、禁用 sqlite3 hooks 并还原 pubspec.yaml。
       - name: Build APK
         shell: bash
@@ -428,6 +475,7 @@ jobs:
           files: |
             dist/**/*.apk
       - name: Upload artifacts to R2
+        if: env.HAS_CLOUDFLARE_R2 == 'true'
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_R2_API_TOKEN }}
@@ -464,6 +512,8 @@ jobs:
       inputs.platform == 'all' ||
       inputs.platform == 'linux'
     runs-on: ubuntu-latest
+    env:
+      HAS_CLOUDFLARE_R2: ${{ secrets.CLOUDFLARE_R2_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -507,6 +557,11 @@ jobs:
           content = re.sub(r'^version:.*', f'version: {ver}+{build}', content, flags=re.MULTILINE)
           with open('pubspec.yaml', 'w', encoding='utf-8') as f:
               f.write(content)
+          with open('lib/shared/app_config.dart', 'r', encoding='utf-8') as f:
+              app_cfg = f.read()
+          app_cfg = re.sub(r"^const appVersion = '[^']*';", f"const appVersion = '{ver}';", app_cfg, flags=re.MULTILINE)
+          with open('lib/shared/app_config.dart', 'w', encoding='utf-8') as f:
+              f.write(app_cfg)
           github_output = os.environ.get('GITHUB_OUTPUT')
           if github_output:
               with open(github_output, 'a', encoding='utf-8') as f:
@@ -579,6 +634,7 @@ jobs:
           files: |
             dist/**/*-linux.zip
       - name: Upload artifacts to R2
+        if: env.HAS_CLOUDFLARE_R2 == 'true'
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_R2_API_TOKEN }}
@@ -605,11 +661,18 @@ jobs:
     concurrency:
       group: publish-update-manifest
       cancel-in-progress: false
+    env:
+      HAS_CLOUDFLARE_R2: ${{ secrets.CLOUDFLARE_R2_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
     steps:
+      - name: Skip when Cloudflare R2 secrets are not configured
+        if: env.HAS_CLOUDFLARE_R2 != 'true'
+        run: echo "::notice::CLOUDFLARE_R2_API_TOKEN / CLOUDFLARE_ACCOUNT_ID not configured; skipping R2 update manifest."
       - uses: actions/checkout@v4
+        if: env.HAS_CLOUDFLARE_R2 == 'true'
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.branch || github.ref }}
       - name: Publish R2 update manifest
+        if: env.HAS_CLOUDFLARE_R2 == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -650,24 +713,34 @@ jobs:
   deploy-website:
     needs: [package-macos, package-windows, package-android, package-linux]
     runs-on: ubuntu-latest
+    env:
+      HAS_CLOUDFLARE_PAGES: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
     steps:
+      - name: Skip when Cloudflare Pages secrets are not configured
+        if: env.HAS_CLOUDFLARE_PAGES != 'true'
+        run: echo "::notice::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID not configured; skipping Cloudflare Pages deployment."
       - uses: actions/checkout@v4
+        if: env.HAS_CLOUDFLARE_PAGES == 'true'
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.branch || github.ref }}
       - uses: actions/setup-node@v4
+        if: env.HAS_CLOUDFLARE_PAGES == 'true'
         with:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: site/package-lock.json
       - name: Install website dependencies
+        if: env.HAS_CLOUDFLARE_PAGES == 'true'
         working-directory: site
         run: npm ci
       - name: Build website
+        if: env.HAS_CLOUDFLARE_PAGES == 'true'
         working-directory: site
         env:
           SITE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: npm run build
       - uses: cloudflare/wrangler-action@v3
+        if: env.HAS_CLOUDFLARE_PAGES == 'true'
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
