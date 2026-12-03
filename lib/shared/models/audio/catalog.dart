@@ -65,6 +65,35 @@ final audioModelsCatalog = <String, AudioModelCatalogEntry>{
         responseFormat: ConfigValue('mp3'),
       ),
     ),
+  'grok-voice': const AudioModelCatalogEntry(
+    aliases: {'grok-voice-mini'},
+    capabilities: AudioModelCapabilities(
+      speech: true,
+      maxPromptCharacters: 4000,
+      supportsInstructions: true,
+      voices: [
+        'alloy',
+        'echo',
+        'fable',
+        'onyx',
+        'nova',
+        'shimmer',
+        'ash',
+        'coral',
+        'sage',
+        'verse',
+        'ara',
+        'eve',
+        'leo',
+        'rex',
+        'sal',
+      ],
+    ),
+    requestDefaults: AudioRequestDefaults(
+      voice: ConfigValue('alloy'),
+      responseFormat: ConfigValue('mp3'),
+    ),
+  ),
   // https://platform.qianwenai.com/docs/api-reference/speech-synthesis/qwen-audio-tts/python-sdk
   // https://platform.qianwenai.com/docs/developer-guides/speech/voice-list/qwen-audio-tts
   'qwen-audio-3.1-tts-plus': AudioModelCatalogEntry(

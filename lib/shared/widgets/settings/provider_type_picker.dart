@@ -68,7 +68,7 @@ List<String> providerTypePickerTypes() {
     }
     return fixed(type)
         ? (type == 'codex' ? 1 : 0)
-        : (type == 'openai_compatible' ? 6 : 7);
+        : (type == 'openai_compatible' || type == 'sub2api' ? 6 : 7);
   }
 
   return [
@@ -312,6 +312,7 @@ class _TypeRow extends StatelessWidget {
     final typo = RevericTheme.typographyOf(context);
     final noteKey = switch (type) {
       'openai_compatible' => LocaleKeys.providerTypeNoteOpenaiCompatible,
+      'sub2api' => LocaleKeys.providerTypeNoteSub2api,
       'minimax' => LocaleKeys.providerTypeNoteMinimax,
       'doubao' => LocaleKeys.providerTypeNoteDoubao,
       _ => null,

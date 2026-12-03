@@ -40,6 +40,7 @@ enum AiProviderType {
   openai,
   codex,
   openai_compatible,
+  sub2api,
   api88,
   apikey,
   noonoo,
@@ -174,6 +175,12 @@ final Map<String, AiProviderTypeConfig> aiProviderTypeConfigs = {
     modelIdSource: ModelIdSource.open,
     textModelKinds: _chatOnlyKinds,
     imageProtocol: ImageProtocol.openai_images,
+  ),
+  'sub2api': AiProviderTypeConfig(
+    displayName: 'Sub2API',
+    modelIdSource: ModelIdSource.open,
+    fixedBaseUrl: false,
+    usesNewApi: true,
   ),
   'api88': AiProviderTypeConfig(
     displayName: '88API',
@@ -417,6 +424,52 @@ String qwenBaseUrl(String value) {
           trimmed == 'https://dashscope.aliyuncs.com/apps/anthropic'
       ? qwenDefaultBaseUrl
       : value;
+}
+
+final RegExp _sub2apiJwtPattern = RegExp(
+  r'^(?:Bearer\s+)?eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$',
+);
+
+/// 判断输入是否为 Sub2API 网页端三段式 JWT 登录令牌（而非 sk-... API Key）。
+bool isSub2apiJwtToken(String value) => _sub2apiJwtPattern.hasMatch(value.trim());
+
+/// 将用户填写的站点根地址、/workbench 页面地址或完整端点地址归一化为 Sub2API `/v1` 网关地址。
+String sub2apiGatewayBaseUrl(String value) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) {
+    return '';
+  }
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null ||
+      !{'http', 'https'}.contains(uri.scheme) ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
+    return trimmed;
+  }
+  var path = uri.path.replaceFirst(RegExp(r'/+$'), '');
+  path = path.replaceFirst(
+    RegExp(r'/api/v1(?:/(?:workbench(?:/connection)?|keys|auth/login(?:/2fa)?))?$'),
+    '',
+  );
+  path = path.replaceFirst(
+    RegExp(r'/(?:workbench(?:/connection)?|keys|dashboard|login|console|admin)$'),
+    '',
+  );
+  path = path.replaceFirst(
+    RegExp(
+      r'/(?:chat/completions|completions|responses|messages|models|embeddings|images/generations|images/edits|audio/speech|videos)$',
+    ),
+    '',
+  );
+  if (!path.endsWith('/v1') && !path.endsWith('/v1beta')) {
+    path = '$path/v1';
+  }
+  return Uri(
+    scheme: uri.scheme,
+    host: uri.host,
+    port: uri.hasPort ? uri.port : null,
+    path: path,
+  ).toString();
 }
 
 // ==================== Builtin 默认值 ====================
@@ -870,13 +923,19 @@ extension AiProviderX on AiProvider {
 
   bool get isCodex => type == AiProviderType.codex.name;
 
+  bool get isSub2api => type == AiProviderType.sub2api.name;
+
+  bool get hasSub2apiJwtInApiKey => isSub2api && isSub2apiJwtToken(apiKey);
+
   bool get isPlatformSupported =>
       !isCodex || CodexCredentials.supportedPlatform;
 
   /// 本机认证在每次请求前读取；配置校验只检查平台与必填设置。
   bool get hasCredentialConfiguration =>
       isPluginProvider ||
-      (isCodex ? CodexCredentials.supportedPlatform : hasApiKey);
+      (isCodex
+          ? CodexCredentials.supportedPlatform
+          : hasApiKey && !hasSub2apiJwtInApiKey);
 
   bool get hasApiKey => apiKey.trim().isNotEmpty;
 
@@ -896,9 +955,18 @@ extension AiProviderX on AiProvider {
     if (!isPlatformSupported) {
       return tr(LocaleKeys.settingsCodexDesktopOnly);
     }
-    if (!hasCredentialConfiguration) return '请先填写 API Key，再启用提供商。';
-    if (!hasBaseUrl) return '请先填写 Base URL，再启用提供商。';
-    if (!hasModels) return '请先至少添加一个模型，再启用提供商。';
+    if (hasSub2apiJwtInApiKey) {
+      return tr(LocaleKeys.providerSub2apiNeedExchangeJwt);
+    }
+    if (!hasCredentialConfiguration) {
+      return '请先填写 API Key，再启用提供商。';
+    }
+    if (!hasBaseUrl) {
+      return '请先填写 Base URL，再启用提供商。';
+    }
+    if (!hasModels) {
+      return '请先至少添加一个模型，再启用提供商。';
+    }
     return null;
   }
 
@@ -908,6 +976,8 @@ extension AiProviderX on AiProvider {
       ? fixedBaseUrl
       : type == AiProviderType.qwen.name
       ? qwenBaseUrl(baseUrl)
+      : type == AiProviderType.sub2api.name
+      ? sub2apiGatewayBaseUrl(baseUrl)
       : type == AiProviderType.minimax.name && baseUrl.trim().isEmpty
       ? 'https://api.minimax.cn'
       : baseUrl;

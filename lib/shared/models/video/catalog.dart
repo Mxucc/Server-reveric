@@ -384,6 +384,25 @@ final Map<String, VideoModelCatalogEntry> videoModelsCatalog = {
       references: {VideoMediaKind.image: _frameImages},
     ),
   ),
+  'sora-2': VideoModelCatalogEntry(
+    aliases: {'sora-2-pro', 'sora'},
+    capabilities: VideoModelCapabilities(
+      resolutions: {'480p', '720p', '1080p'},
+      ratios: {'16:9', '9:16', '1:1'},
+      durations: {4, 5, 8, 10, 12, 15, 20},
+      frameRoles: {VideoInputRole.first_frame},
+      maxReferences: 1,
+      modes: [VideoMode.text, VideoMode.first_frame],
+      supportsAdaptiveTextRatio: false,
+      supportsAudioOnlyReference: false,
+      references: {
+        VideoMediaKind.image: VideoReferenceLimits(
+          maxCount: 1,
+          mimeTypes: ConfigValue(_imageFormats),
+        ),
+      },
+    ),
+  ),
   'grok-imagine-video-1.5': VideoModelCatalogEntry(
     aliases: {'grok-imagine-video-1-5'},
     capabilities: VideoModelCapabilities(

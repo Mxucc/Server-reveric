@@ -135,6 +135,112 @@ void main() {
     );
   });
   test(
+    'Sub2API normalizes site URLs and routes OpenAI Responses, Chat, Anthropic and Gemini',
+    () async {
+      final baseProvider = aiProviderBuiltinById('openai')!.copyWith(
+        id: 'local-sub2api',
+        type: AiProviderType.sub2api.name,
+        baseUrl: 'https://gateway.example/workbench',
+        apiKey: 'sk-sub2api',
+      );
+      for (final (model, expectedUrl, authHeader, responseBody) in [
+        (
+          'gpt-5.4',
+          'https://gateway.example/v1/responses',
+          'Authorization',
+          {
+            'id': 'resp_1',
+            'object': 'response',
+            'created_at': 1,
+            'model': 'gpt-5.4',
+            'status': 'completed',
+            'output': [
+              {
+                'type': 'message',
+                'id': 'msg_1',
+                'role': 'assistant',
+                'status': 'completed',
+                'content': [
+                  {'type': 'output_text', 'text': 'ok', 'annotations': []},
+                ],
+              },
+            ],
+          },
+        ),
+        (
+          'deepseek-r1',
+          'https://gateway.example/v1/chat/completions',
+          'Authorization',
+          {
+            'choices': [
+              {
+                'index': 0,
+                'message': {'role': 'assistant', 'content': 'ok'},
+                'finish_reason': 'stop',
+              },
+            ],
+          },
+        ),
+        (
+          'claude-sonnet-4-6',
+          'https://gateway.example/v1/messages',
+          'x-api-key',
+          {
+            'id': 'msg_1',
+            'type': 'message',
+            'role': 'assistant',
+            'model': 'claude-sonnet-4-6',
+            'content': [
+              {'type': 'text', 'text': 'ok'},
+            ],
+            'stop_reason': 'end_turn',
+            'usage': {'input_tokens': 1, 'output_tokens': 1},
+          },
+        ),
+        (
+          'gemini-2.5-pro',
+          'https://gateway.example/v1beta/models/gemini-2.5-pro:generateContent',
+          'x-goog-api-key',
+          {
+            'candidates': [
+              {
+                'content': {
+                  'role': 'model',
+                  'parts': [
+                    {'text': 'ok'},
+                  ],
+                },
+                'finishReason': 'STOP',
+              },
+            ],
+          },
+        ),
+      ]) {
+        final initializer = AiProviderInitializer(
+          config: baseProvider,
+          chatModel: model,
+          httpClient: MockClient((r) async {
+            expect(r.url.toString(), expectedUrl);
+            expect(
+              r.headers[authHeader],
+              authHeader == 'Authorization' ? 'Bearer sk-sub2api' : 'sk-sub2api',
+            );
+            return http.Response(
+              jsonEncode(responseBody),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }),
+        );
+        addTearDown(initializer.dispose);
+        final api = await initializer.initialize();
+        await api.chat(
+          messages: [AgentMessage.user(id: 'user', content: 'hello')],
+        );
+      }
+    },
+  );
+  test(
     'Volcengine chat uses the fixed domestic Ark route and shared API key',
     () async {
       final provider = aiProviderBuiltinById('doubao')!.copyWith(

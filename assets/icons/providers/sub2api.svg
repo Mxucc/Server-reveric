@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="hullGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#4D6BFE"/>
+      <stop offset="55%" stop-color="#4D6BFE"/>
+      <stop offset="62%" stop-color="#2A3EB1"/>
+      <stop offset="100%" stop-color="#2A3EB1"/>
+    </linearGradient>
+  </defs>
+  <path d="M22 72 H106 L94 96 Q64 102 34 96 Z" fill="url(#hullGrad)"/>
+  <circle cx="38" cy="82" r="3" fill="#A8B4FF" opacity="0.9"/>
+  <circle cx="56" cy="82" r="3" fill="#A8B4FF" opacity="0.9"/>
+  <circle cx="74" cy="82" r="3" fill="#A8B4FF" opacity="0.9"/>
+  <circle cx="92" cy="82" r="3" fill="#A8B4FF" opacity="0.9"/>
+  <rect x="46" y="46" width="36" height="26" rx="2" fill="#A8B4FF"/>
+  <rect x="42" y="40" width="44" height="8" rx="2" fill="#4D6BFE"/>
+  <rect x="52" y="52" width="8" height="8" rx="2" fill="#4D6BFE"/>
+  <rect x="68" y="52" width="8" height="8" rx="2" fill="#4D6BFE"/>
+  <line x1="54" y1="40" x2="54" y2="24" stroke="#4D6BFE" stroke-width="3" stroke-linecap="round"/>
+  <path d="M54 24 L40 29 L54 34 Z" fill="#FF5A5F"/>
+  <rect x="68" y="32" width="10" height="16" rx="2" fill="#4D6BFE"/>
+  <rect x="68" y="32" width="10" height="5" rx="1" fill="#FF5A5F"/>
+</svg>

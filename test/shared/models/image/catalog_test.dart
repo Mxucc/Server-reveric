@@ -69,6 +69,7 @@ void main() {
         'openai',
         'openai_compatible',
         'api88',
+        'sub2api',
         'qwen',
         'agnes',
         'atlascloud',
@@ -107,9 +108,7 @@ void main() {
         expect(caps.allowsReferenceCount(32), isTrue);
         expect(
           caps.size('16:9', '2K'),
-          ['openrouter', 'gemini', 'purefox_media'].contains(type)
-              ? null
-              : '2048x1152',
+          ['openrouter', 'gemini'].contains(type) ? null : '2048x1152',
         );
         expect(
           () => caps.validate(

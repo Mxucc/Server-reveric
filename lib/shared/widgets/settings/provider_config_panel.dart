@@ -1,6 +1,7 @@
 // 职责: 共享 AI provider 配置 — 已保存供应商面板与草稿共用的表单（API key / baseUrl / 代理 / 模型 / 温度），含获取模型 API 调用。
 // 关联文件:
 //   lib/shared/widgets/settings/provider_draft.dart
+//   lib/shared/widgets/settings/sub2api_connection_section.dart
 //   lib/shared/components/reveric_dialog.dart
 //   lib/shared/components/reveric_button.dart
 //   lib/shared/widgets/settings/ai_providers_section.dart
@@ -51,6 +52,7 @@ import 'provider_logo.dart';
 import '../../models/ai_provider.dart';
 import '../../services/ai/new_api.dart';
 import '../../services/ai/purefox_media.dart';
+import '../../services/ai/sub2api_connection.dart';
 import '../../models/network_proxy.dart';
 import '../../models/image/channels.dart';
 import '../../models/audio/channels.dart';
@@ -71,6 +73,7 @@ import 'plugins/config_form.dart';
 import 'proxy_settings_section.dart';
 import 'plugin_provider_fields.dart';
 import 'codex_connection.dart';
+import 'sub2api_connection_section.dart';
 import '../../components/reveric_dialog.dart';
 import '../../components/reveric_button.dart';
 
@@ -257,18 +260,110 @@ class ProviderConfigForm extends HookWidget {
           }
         });
 
-    final apiKeyController = _useProviderText(
-      config.apiKey,
-      (value) => saveChange((current) => current.copyWith(apiKey: value)),
-    );
-    final baseUrlController = _useProviderText(
+    final suppressControllerSave = useRef(false);
+    late final TextEditingController apiKeyController;
+    late final TextEditingController baseUrlController;
+    late final TextEditingController nameController;
+
+    Future<void> applySub2apiConfig(Sub2apiAppliedConfig applied) async {
+      suppressControllerSave.value = true;
+      try {
+        if (applied.baseUrl case final String nextUrl) {
+          baseUrlController.value = TextEditingValue(
+            text: nextUrl,
+            selection: TextSelection.collapsed(offset: nextUrl.length),
+          );
+        }
+        if (applied.apiKey case final String nextKey) {
+          apiKeyController.value = TextEditingValue(
+            text: nextKey,
+            selection: TextSelection.collapsed(offset: nextKey.length),
+          );
+        }
+        if (!config.isBuiltin && applied.name != null) {
+          final nextName = applied.name!;
+          nameController.value = TextEditingValue(
+            text: nextName,
+            selection: TextSelection.collapsed(offset: nextName.length),
+          );
+        }
+      } finally {
+        suppressControllerSave.value = false;
+      }
+      final modelsByKind = applied.modelsByKind;
+      List<String> mergeModels(List<String> existing, AiModelKind kind) {
+        final fetched = modelsByKind?[kind];
+        if (fetched == null || fetched.isEmpty) {
+          return existing;
+        }
+        return {...existing, ...fetched}.toList();
+      }
+
+      await saveChange(
+        (current) => current.copyWith(
+          name: !current.isBuiltin && applied.name != null
+              ? applied.name
+              : current.name,
+          baseUrl: applied.baseUrl ?? current.baseUrl,
+          apiKey: applied.apiKey ?? current.apiKey,
+          models: mergeModels(current.models, AiModelKind.chat),
+          imageModels: mergeModels(current.imageModels, AiModelKind.image),
+          videoModels: mergeModels(current.videoModels, AiModelKind.video),
+          audioModels: mergeModels(current.audioModels, AiModelKind.audio),
+        ),
+      );
+    }
+
+    apiKeyController = _useProviderText(config.apiKey, (value) async {
+      if (suppressControllerSave.value) {
+        return;
+      }
+      if (config.isSub2api) {
+        final parsed = parseSub2apiWorkbenchConfig(value);
+        if (parsed != null) {
+          await applySub2apiConfig(
+            Sub2apiAppliedConfig(
+              baseUrl: parsed.baseUrl,
+              apiKey: parsed.apiKey,
+              name: parsed.name,
+            ),
+          );
+          return;
+        }
+        if (isSub2apiJwtToken(value)) {
+          return;
+        }
+      }
+      await saveChange((current) => current.copyWith(apiKey: value));
+    });
+    baseUrlController = _useProviderText(
       config.isTypeSupported ? config.effectiveBaseUrl : config.baseUrl,
-      (value) => saveChange((current) => current.copyWith(baseUrl: value)),
+      (value) async {
+        if (suppressControllerSave.value) {
+          return;
+        }
+        if (config.isSub2api) {
+          final parsed = parseSub2apiWorkbenchConfig(value);
+          if (parsed != null) {
+            await applySub2apiConfig(
+              Sub2apiAppliedConfig(
+                baseUrl: parsed.baseUrl,
+                apiKey: parsed.apiKey,
+                name: parsed.name,
+              ),
+            );
+            return;
+          }
+        }
+        await saveChange((current) => current.copyWith(baseUrl: value));
+      },
     );
-    final nameController = _useProviderText(
-      config.name,
-      (value) => saveChange((current) => current.copyWith(name: value)),
-    );
+    nameController = _useProviderText(config.name, (value) async {
+      if (suppressControllerSave.value) {
+        return;
+      }
+      await saveChange((current) => current.copyWith(name: value));
+    });
     final builtinBaseUrl = aiProviderBuiltinById(config.id)?.baseUrl;
 
     return Column(
@@ -358,6 +453,7 @@ class ProviderConfigForm extends HookWidget {
                         nameController,
                         builtinBaseUrl,
                         saveChange,
+                        applySub2apiConfig,
                       ),
                     ],
                   ),
@@ -377,6 +473,7 @@ class ProviderConfigForm extends HookWidget {
     TextEditingController nameController,
     String? builtinBaseUrl,
     _SaveProviderChange saveChange,
+    Future<void> Function(Sub2apiAppliedConfig applied) applySub2apiConfig,
   ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -409,6 +506,21 @@ class ProviderConfigForm extends HookWidget {
             key: guideKeys?.credentials,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (config.isSub2api) ...[
+                ListenableBuilder(
+                  listenable: Listenable.merge([
+                    baseUrlController,
+                    apiKeyController,
+                  ]),
+                  builder: (context, _) => Sub2apiConnectionSection(
+                    config: config,
+                    currentBaseUrl: baseUrlController.text,
+                    currentApiKey: apiKeyController.text,
+                    onApply: applySub2apiConfig,
+                  ),
+                ),
+                const SizedBox(height: RevericSpacing.lg),
+              ],
               if (config.hasFixedBaseUrl)
                 _buildReadOnlyField(
                   context: context,
@@ -419,17 +531,25 @@ class ProviderConfigForm extends HookWidget {
                 ValueListenableBuilder<TextEditingValue>(
                   valueListenable: baseUrlController,
                   builder: (context, value, _) {
-                    final suggested = _baseUrlWithoutEndpoint(value.text);
+                    final suggested = config.isSub2api
+                        ? _sub2apiSuggestedBaseUrl(value.text)
+                        : _baseUrlWithoutEndpoint(value.text);
                     return RevericTextField(
                       label: context.t(LocaleKeys.settingsAiBaseUrl),
                       hintText: config.isBuiltin
                           ? (builtinBaseUrl ?? '')
+                          : config.isSub2api
+                          ? context.t(LocaleKeys.providerBaseUrlHintSub2api)
                           : 'https://api.example.com/v1',
                       controller: baseUrlController,
                       keyboardType: TextInputType.url,
                       autocorrect: false,
                       enableSuggestions: false,
-                      inputFormatters: const [ProviderBaseUrlInputFormatter()],
+                      inputFormatters: [
+                        ProviderBaseUrlInputFormatter(
+                          sub2api: config.isSub2api,
+                        ),
+                      ],
                       errorText: suggested == value.text.trim()
                           ? null
                           : context.t(
@@ -465,11 +585,38 @@ class ProviderConfigForm extends HookWidget {
                     ),
                   ],
                 ),
+              if (config.isSub2api)
+                ListenableBuilder(
+                  listenable: Listenable.merge([
+                    baseUrlController,
+                    apiKeyController,
+                  ]),
+                  builder: (context, _) {
+                    final rawKey = apiKeyController.text;
+                    if (!isSub2apiJwtToken(rawKey)) {
+                      return const SizedBox.shrink();
+                    }
+                    return Sub2apiJwtNoticeBanner(
+                      config: config,
+                      baseUrlText: baseUrlController.text,
+                      jwtText: rawKey,
+                      onApply: applySub2apiConfig,
+                    );
+                  },
+                ),
               if (!config.isCodex && !config.hasApiKey) ...[
                 const SizedBox(height: RevericSpacing.xs),
-                Text(
-                  context.t(LocaleKeys.providerConfigNeedApiKey),
-                  style: typo.uiSmall.copyWith(color: colors.textMuted),
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: apiKeyController,
+                  builder: (context, value, _) {
+                    if (config.isSub2api && isSub2apiJwtToken(value.text)) {
+                      return const SizedBox.shrink();
+                    }
+                    return Text(
+                      context.t(LocaleKeys.providerConfigNeedApiKey),
+                      style: typo.uiSmall.copyWith(color: colors.textMuted),
+                    );
+                  },
                 ),
               ],
             ],
@@ -804,7 +951,9 @@ class _EnableTemperatureSwitch extends StatelessWidget {
 
 /// 清理粘贴 / 批量插入的接口地址；逐字输入和 IME 组词保留原文。
 class ProviderBaseUrlInputFormatter extends TextInputFormatter {
-  const ProviderBaseUrlInputFormatter();
+  const ProviderBaseUrlInputFormatter({this.sub2api = false});
+
+  final bool sub2api;
 
   @override
   TextEditingValue formatEditUpdate(
@@ -821,7 +970,12 @@ class ProviderBaseUrlInputFormatter extends TextInputFormatter {
     if (inserted <= 1 || oldValue.text == newValue.text) {
       return newValue;
     }
-    final normalized = _baseUrlWithoutEndpoint(newValue.text);
+    if (sub2api && parseSub2apiWorkbenchConfig(newValue.text) != null) {
+      return newValue;
+    }
+    final normalized = sub2api
+        ? sub2apiGatewayBaseUrl(newValue.text)
+        : _baseUrlWithoutEndpoint(newValue.text);
     if (normalized == newValue.text) {
       return newValue;
     }
@@ -830,6 +984,24 @@ class ProviderBaseUrlInputFormatter extends TextInputFormatter {
       selection: TextSelection.collapsed(offset: normalized.length),
     );
   }
+}
+
+String _sub2apiSuggestedBaseUrl(String value) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) {
+    return trimmed;
+  }
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null ||
+      !['http', 'https'].contains(uri.scheme) ||
+      uri.host.isEmpty) {
+    return trimmed;
+  }
+  final path = uri.path.replaceFirst(RegExp(r'/+$'), '');
+  final hasExtraPath = RegExp(
+    r'(?:/api/v1(?:/.*)?|/(?:workbench(?:/connection)?|keys|dashboard|login|console|admin)|/(?:chat/completions|completions|responses|messages|models|embeddings|images/generations|images/edits|audio/speech|videos))$',
+  ).hasMatch(path);
+  return hasExtraPath ? sub2apiGatewayBaseUrl(trimmed) : trimmed;
 }
 
 String _baseUrlWithoutEndpoint(String value) {

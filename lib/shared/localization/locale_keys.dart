@@ -4088,6 +4088,71 @@ abstract final class LocaleKeys {
       'provider.purefox_promo_list_tagline';
   static const providerPurefoxMediaPromoListTagline =
       'provider.purefox_media_promo_list_tagline';
+  static const providerTypeSub2api = 'provider.type_sub2api';
+  static const providerDescriptionSub2api = 'provider.description_sub2api';
+  static const providerTypeNoteSub2api = 'provider.type_note_sub2api';
+  static const providerBaseUrlHintSub2api = 'provider.base_url_hint_sub2api';
+  static const providerSub2apiNeedExchangeJwt =
+      'provider.sub2api_need_exchange_jwt';
+  static const providerSub2apiJwtDetectedHint =
+      'provider.sub2api_jwt_detected_hint';
+  static const providerSub2apiJwtExchangeAction =
+      'provider.sub2api_jwt_exchange_action';
+  static const providerSub2apiPasteConfig = 'provider.sub2api_paste_config';
+  static const providerSub2apiConfigApplied = 'provider.sub2api_config_applied';
+  static const providerSub2apiConfigInvalid = 'provider.sub2api_config_invalid';
+  static const providerSub2apiConnectSection =
+      'provider.sub2api_connect_section';
+  static const providerSub2apiSiteUrlLabel = 'provider.sub2api_site_url_label';
+  static const providerSub2apiSiteUrlHint = 'provider.sub2api_site_url_hint';
+  static const providerSub2apiModeToken = 'provider.sub2api_mode_token';
+  static const providerSub2apiModeAccount = 'provider.sub2api_mode_account';
+  static const providerSub2apiJwtLabel = 'provider.sub2api_jwt_label';
+  static const providerSub2apiJwtHint = 'provider.sub2api_jwt_hint';
+  static const providerSub2apiEmailLabel = 'provider.sub2api_email_label';
+  static const providerSub2apiEmailHint = 'provider.sub2api_email_hint';
+  static const providerSub2apiPasswordLabel = 'provider.sub2api_password_label';
+  static const providerSub2apiPasswordHint = 'provider.sub2api_password_hint';
+  static const providerSub2apiTotpLabel = 'provider.sub2api_totp_label';
+  static const providerSub2apiTotpHint = 'provider.sub2api_totp_hint';
+  static const providerSub2apiAutoFetchModels =
+      'provider.sub2api_auto_fetch_models';
+  static const providerSub2apiFetchKeysAction =
+      'provider.sub2api_fetch_keys_action';
+  static const providerSub2apiCreateKeyAction =
+      'provider.sub2api_create_key_action';
+  static const providerSub2apiUseKeyAction = 'provider.sub2api_use_key_action';
+  static const providerSub2apiKeyInUseBadge =
+      'provider.sub2api_key_in_use_badge';
+  static const providerSub2apiKeyDefaultBadge =
+      'provider.sub2api_key_default_badge';
+  static const providerSub2apiKeyAutoGroupBadge =
+      'provider.sub2api_key_auto_group_badge';
+  static const providerSub2apiKeysEmpty = 'provider.sub2api_keys_empty';
+  static const providerSub2apiGatewayResolved =
+      'provider.sub2api_gateway_resolved';
+  static const providerSub2apiKeyAppliedWithModels =
+      'provider.sub2api_key_applied_with_models';
+  static const providerSub2apiErrorInvalidSiteUrl =
+      'provider.sub2api_error_invalid_site_url';
+  static const providerSub2apiErrorMissingToken =
+      'provider.sub2api_error_missing_token';
+  static const providerSub2apiErrorMissingCredentials =
+      'provider.sub2api_error_missing_credentials';
+  static const providerSub2apiErrorTwoFactorRequired =
+      'provider.sub2api_error_two_factor_required';
+  static const providerSub2apiErrorInvalidTwoFactor =
+      'provider.sub2api_error_invalid_two_factor';
+  static const providerSub2apiErrorCaptchaRequired =
+      'provider.sub2api_error_captcha_required';
+  static const providerSub2apiErrorAuthFailed =
+      'provider.sub2api_error_auth_failed';
+  static const providerSub2apiErrorCreateKeyRejected =
+      'provider.sub2api_error_create_key_rejected';
+  static const providerSub2apiErrorRateLimited =
+      'provider.sub2api_error_rate_limited';
+  static const providerSub2apiErrorNetwork = 'provider.sub2api_error_network';
+  static const providerSub2apiErrorServer = 'provider.sub2api_error_server';
 
   // ── relation ────────────────────────────────────────
   static const relationCharacterAlterEgo = 'relation.character.alter_ego';

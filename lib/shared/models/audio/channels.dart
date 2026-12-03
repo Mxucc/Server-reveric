@@ -57,7 +57,7 @@ final audioChannelModels = <AudioProtocol, Map<String, AudioChannelModel>>{
       id: AudioChannelModel(catalogId: id),
   },
   AudioProtocol.new_api_speech: {
-    for (final id in ['tts-1', 'tts-1-hd', 'gpt-4o-mini-tts'])
+    for (final id in ['tts-1', 'tts-1-hd', 'gpt-4o-mini-tts', 'grok-voice'])
       id: AudioChannelModel(catalogId: id),
     for (final id in [
       'gemini-2.5-flash-tts',
@@ -146,14 +146,25 @@ AudioChannelModel? lookupAudioChannelModel(
   if (config == null || models == null) {
     return null;
   }
-  final exact = models[modelId?.trim()];
+  final trimmed = modelId?.trim();
+  final exact = models[trimmed];
   if (exact != null || config.modelIdSource == ModelIdSource.registered) {
     return exact;
   }
   final catalogId = recognizeAudioModel(modelId);
-  return models.values
+  final matched = models.values
       .where((channel) => channel.catalogId == catalogId)
       .firstOrNull;
+  if (matched != null) {
+    return matched;
+  }
+  if (providerType == 'sub2api' && trimmed != null && trimmed.isNotEmpty) {
+    if (trimmed.toLowerCase().contains('gemini-')) {
+      return models['gemini-2.5-flash-tts'];
+    }
+    return models['gpt-4o-mini-tts'];
+  }
+  return null;
 }
 
 List<String> audioModelsForProvider(String providerType) =>

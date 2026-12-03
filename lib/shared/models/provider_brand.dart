@@ -37,6 +37,7 @@ const providerChannelUrls = {
 const providerLogoAssets = <String, String>{
   'openai': 'assets/icons/providers/openai.png',
   'openai_compatible': 'assets/icons/providers/openai.png',
+  'sub2api': 'assets/icons/providers/sub2api.svg',
   'anthropic': 'assets/icons/providers/anthropic.png',
   'deepseek': 'assets/icons/providers/deepseek.png',
   'qwen': 'assets/icons/providers/qwen.png',

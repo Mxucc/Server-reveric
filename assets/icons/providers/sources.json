@@ -88,5 +88,10 @@
     "page": "https://img.purefox.org",
     "source": "https://img.purefox.org/purefox_1_eye_192.png",
     "file": "purefox_media.png"
+  },
+  "sub2api": {
+    "page": "https://github.com/Wei-Shaw/sub2api",
+    "source": "Sub2API official vector mark (public/logo.svg)",
+    "file": "sub2api.svg"
   }
 }

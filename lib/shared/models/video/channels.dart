@@ -2731,6 +2731,48 @@ VideoChannelModel? lookupVideoChannelModel(
       ),
     );
   }
+  final trimmed = modelId?.trim();
+  if (providerType == 'sub2api' && trimmed != null && trimmed.isNotEmpty) {
+    if (catalogId != null) {
+      final entry = videoModelsCatalog[catalogId]!;
+      final supportedResolutions = entry.capabilities.resolutions
+          .where(
+            (r) => const {'480p', '720p', '1080p', '4k'}.contains(
+              r.toLowerCase(),
+            ),
+          )
+          .toSet();
+      final supportedRatios = entry.capabilities.ratios
+          .where((r) => r != 'adaptive')
+          .toSet();
+      return VideoChannelModel(
+        catalogId: catalogId,
+        capabilities: VideoModelCapabilities(
+          resolutions: supportedResolutions.isEmpty
+              ? const {'720p', '1080p'}
+              : supportedResolutions,
+          ratios: supportedRatios.isEmpty
+              ? const {'16:9', '9:16', '1:1'}
+              : supportedRatios,
+          frameRoles: const {VideoInputRole.first_frame},
+          maxReferences: 1,
+          modes: const [VideoMode.text, VideoMode.first_frame],
+          supportsAdaptiveTextRatio: false,
+          supportsAudioOnlyReference: false,
+          references: const {
+            VideoMediaKind.image: VideoReferenceLimits(maxCount: 1),
+            VideoMediaKind.video: null,
+            VideoMediaKind.audio: null,
+          },
+        ),
+        requestDefaults: const VideoRequestDefaults(
+          audio: ConfigValue(null),
+          promptExtend: ConfigValue(null),
+        ),
+      );
+    }
+    return const VideoChannelModel(catalogId: 'sora-2');
+  }
   return null;
 }
 

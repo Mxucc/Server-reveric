@@ -850,6 +850,9 @@ String localizedProviderTypeName(BuildContext context, String type) {
   if (type == 'openai_compatible') {
     return context.t(LocaleKeys.providerTypeOpenaiCompatible);
   }
+  if (type == 'sub2api') {
+    return context.t(LocaleKeys.providerTypeSub2api);
+  }
   return aiProviderTypeConfigFor(
         type,
       )?.localizedName?.resolve(Localizations.localeOf(context)) ??

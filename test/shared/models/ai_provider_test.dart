@@ -8,6 +8,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:reveric/shared/models/provider_brand.dart';
 import 'package:reveric/shared/models/ai_provider.dart';
+import 'package:reveric/shared/models/audio/channels.dart';
+import 'package:reveric/shared/models/image/channels.dart';
+import 'package:reveric/shared/models/video/channels.dart';
 import 'package:reveric/shared/models/production/image_request.dart';
 import 'package:reveric/shared/models/audio/request.dart';
 import 'package:reveric/shared/services/production/generate_orchestrator.dart';
@@ -304,6 +307,86 @@ void main() {
     expect(provider.isValid, isTrue);
     expect(provider.copyWith(apiKey: '').isValid, isFalse);
   });
+  test(
+    'Sub2API supports multimodal New API protocols, URL normalization and JWT guard',
+    () {
+      const sampleJwt =
+          'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.'
+          'eyJzdWIiOiIxMjMifQ.'
+          'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c';
+      for (final (input, expected) in [
+        ('', ''),
+        ('https://gateway.example', 'https://gateway.example/v1'),
+        ('https://gateway.example/', 'https://gateway.example/v1'),
+        ('https://gateway.example/v1', 'https://gateway.example/v1'),
+        ('https://gateway.example/workbench', 'https://gateway.example/v1'),
+        (
+          'https://gateway.example/sub/workbench?tab=1#keys',
+          'https://gateway.example/sub/v1',
+        ),
+        (
+          'https://gateway.example/v1/chat/completions',
+          'https://gateway.example/v1',
+        ),
+      ]) {
+        expect(sub2apiGatewayBaseUrl(input), expected, reason: input);
+      }
+
+      final config = aiProviderBuiltinById('openai')!.copyWith(
+        id: 'local-sub2api',
+        type: AiProviderType.sub2api.name,
+        name: 'Sub2API',
+        baseUrl: 'https://gateway.example/workbench',
+        apiKey: 'sk-site-key',
+        enabled: true,
+        models: ['gpt-5.4', 'claude-sonnet-4-6', 'gemini-2.5-pro'],
+        imageModels: ['gpt-image-2', 'grok-imagine-image'],
+        videoModels: ['sora-2', 'kling-v3.0-pro', 'custom-video'],
+        audioModels: ['tts-1', 'grok-voice', 'custom-tts'],
+      );
+      expect(customAiProviderTypes, contains(AiProviderType.sub2api.name));
+      expect(providerLogoAsset('sub2api'), 'assets/icons/providers/sub2api.svg');
+      final settings = const AiSettings(providers: []).addCustomConfig(config);
+      final provider = AiProvider.fromJson(
+        settings.findConfigById(config.id)!.toJson(),
+      );
+      expect(provider.typeEnum, AiProviderType.sub2api);
+      expect(provider.typeConfig.modelIdSource, ModelIdSource.open);
+      expect(provider.typeConfig.usesNewApi, isTrue);
+      expect(provider.typeConfig.imageProtocol, ImageProtocol.new_api_images);
+      expect(provider.typeConfig.videoProtocol, VideoProtocol.new_api_video);
+      expect(provider.typeConfig.audioProtocol, AudioProtocol.new_api_speech);
+      expect(provider.hasFixedBaseUrl, isFalse);
+      expect(provider.effectiveBaseUrl, 'https://gateway.example/v1');
+      expect(provider.supportedModelKinds, {
+        AiModelKind.chat,
+        AiModelKind.image,
+        AiModelKind.video,
+        AiModelKind.audio,
+      });
+      expect(provider.isValid, isTrue);
+
+      final withJwt = provider.copyWith(apiKey: sampleJwt);
+      expect(withJwt.hasSub2apiJwtInApiKey, isTrue);
+      expect(withJwt.hasCredentialConfiguration, isFalse);
+      expect(withJwt.isValid, isFalse);
+      expect(withJwt.enableValidationMessage, isNotNull);
+
+      expect(lookupImageChannelModel('sub2api', 'gpt-image-2'), isNotNull);
+      expect(
+        ProductionImageCapabilities(provider, 'grok-imagine-image').isSupported,
+        isTrue,
+      );
+      for (final audioId in ['tts-1', 'grok-voice', 'custom-tts']) {
+        expect(lookupAudioChannelModel('sub2api', audioId), isNotNull);
+        expect(AudioCapabilities(audioId).supportsProvider(provider), isTrue);
+      }
+      for (final videoId in ['sora-2', 'kling-v3.0-pro', 'custom-video']) {
+        expect(lookupVideoChannelModel('sub2api', videoId), isNotNull);
+        expect(productionSupportsVideoModel(provider, videoId), isTrue);
+      }
+    },
+  );
   test('new Codex providers start with presets that remain editable', () {
     final provider = aiProviderBuiltinById('openai')!.copyWith(
       id: 'local-codex',

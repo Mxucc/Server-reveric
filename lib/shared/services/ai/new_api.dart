@@ -82,63 +82,32 @@ class NewApiClient {
     }
   }
 
-  Future<List<String>> modelIds(AiModelKind kind) async {
-    final list = await models();
-    return (list
-        .where((model) {
-          final image = lookupImageChannelModel(config.type, model.id) != null;
-          final audio = lookupAudioChannelModel(config.type, model.id) != null;
-          final video =
-              isNewApiVideoModel(model.id) ||
-              lookupVideoChannelModel(config.type, model.id) != null ||
-              model.endpointTypes.contains('openai-video') ||
-              model.endpointTypes.contains('video-generation');
-          return switch (kind) {
-            AiModelKind.image =>
-              model.id == 'mj_imagine' ||
-                  model.endpointTypes.contains('image-generation') ||
-                  model.endpointTypes.contains('image-edit') ||
-                  (model.endpointTypes.contains('gemini') && !audio && !video),
-            AiModelKind.audio =>
-              audio &&
-                  model.endpointTypes.contains(
-                    lookupAudioChannelModel(
-                          config.type,
-                          model.id,
-                        )!.catalogId.contains('gemini-')
-                        ? 'gemini'
-                        : 'openai',
-                  ),
-            AiModelKind.video => video,
-            AiModelKind.asr => false,
-            AiModelKind.chat =>
-              !image &&
-                  !audio &&
-                  !video &&
-                  lookupImageModel(model.id) == null &&
-                  lookupAudioModel(model.id) == null &&
-                  !audioChannelModels[AudioProtocol.new_api_speech]!
-                      .containsKey(model.id) &&
-                  lookupVideoModel(model.id) == null &&
-                  !model.endpointTypes.contains('image-generation') &&
-                  !model.endpointTypes.contains('image-edit') &&
-                  !model.endpointTypes.contains('openai-video') &&
-                  !model.endpointTypes.contains('video-generation') &&
-                  (model.endpointTypes.isEmpty ||
-                      model.endpointTypes.any(
-                        {
-                          'openai',
-                          'openai-response',
-                          'anthropic',
-                          'gemini',
-                        }.contains,
-                      )),
-          };
-        })
-        .map((model) => model.id)
-        .toSet()
-        .toList()
-      ..sort());
+  Future<List<String>> modelIds(
+    AiModelKind kind, {
+    http.Client? httpClient,
+  }) async {
+    final list = await models(httpClient: httpClient);
+    return classifyNewApiModelIds(list, providerType: config.type, kind: kind);
+  }
+
+  /// 单次请求 `/v1/models` 并同步划分对话、图像、视频与音频模型列表。
+  Future<Map<AiModelKind, List<String>>> modelIdsByKind({
+    http.Client? httpClient,
+  }) async {
+    final list = await models(httpClient: httpClient);
+    return {
+      for (final kind in const [
+        AiModelKind.chat,
+        AiModelKind.image,
+        AiModelKind.video,
+        AiModelKind.audio,
+      ])
+        kind: classifyNewApiModelIds(
+          list,
+          providerType: config.type,
+          kind: kind,
+        ),
+    };
   }
 
   Future<ProviderClient> chat({
@@ -216,4 +185,154 @@ class NewApiClient {
     apiKey: config.effectiveApiKey,
     endpoint: Uri.parse(config.effectiveBaseUrl),
   );
+}
+
+List<String> classifyNewApiModelIds(
+  List<NewApiModel> list, {
+  required String providerType,
+  required AiModelKind kind,
+}) {
+  return (list
+      .where((model) {
+        if (providerType == AiProviderType.sub2api.name &&
+            model.endpointTypes.isEmpty) {
+          return _matchesSub2apiModelKind(model.id, kind);
+        }
+        final image = lookupImageChannelModel(providerType, model.id) != null;
+        final audio = lookupAudioChannelModel(providerType, model.id) != null;
+        final video =
+            isNewApiVideoModel(model.id) ||
+            lookupVideoChannelModel(providerType, model.id) != null ||
+            model.endpointTypes.contains('openai-video') ||
+            model.endpointTypes.contains('video-generation');
+        return switch (kind) {
+          AiModelKind.image =>
+            model.id == 'mj_imagine' ||
+                model.endpointTypes.contains('image-generation') ||
+                model.endpointTypes.contains('image-edit') ||
+                (model.endpointTypes.contains('gemini') && !audio && !video),
+          AiModelKind.audio =>
+            audio &&
+                model.endpointTypes.contains(
+                  lookupAudioChannelModel(
+                        providerType,
+                        model.id,
+                      )!.catalogId.contains('gemini-')
+                      ? 'gemini'
+                      : 'openai',
+                ),
+          AiModelKind.video => video,
+          AiModelKind.asr => false,
+          AiModelKind.chat =>
+            !image &&
+                !audio &&
+                !video &&
+                lookupImageModel(model.id) == null &&
+                lookupAudioModel(model.id) == null &&
+                !audioChannelModels[AudioProtocol.new_api_speech]!
+                    .containsKey(model.id) &&
+                lookupVideoModel(model.id) == null &&
+                !model.endpointTypes.contains('image-generation') &&
+                !model.endpointTypes.contains('image-edit') &&
+                !model.endpointTypes.contains('openai-video') &&
+                !model.endpointTypes.contains('video-generation') &&
+                (model.endpointTypes.isEmpty ||
+                    model.endpointTypes.any(
+                      {
+                        'openai',
+                        'openai-response',
+                        'anthropic',
+                        'gemini',
+                      }.contains,
+                    )),
+        };
+      })
+      .map((model) => model.id)
+      .toSet()
+      .toList()
+    ..sort());
+}
+
+bool _matchesSub2apiModelKind(String rawId, AiModelKind kind) {
+  final id = rawId.trim();
+  if (id.isEmpty || kind == AiModelKind.asr) {
+    return false;
+  }
+  final leaf = id.toLowerCase().split('/').last;
+  final isNonChatUtility =
+      leaf.contains('embedding') ||
+      leaf.startsWith('bge-') ||
+      leaf.contains('rerank') ||
+      leaf.startsWith('omni-moderation') ||
+      leaf.startsWith('text-moderation') ||
+      leaf.startsWith('whisper-') ||
+      leaf.endsWith('-asr') ||
+      leaf.contains('-transcribe');
+  if (isNonChatUtility) {
+    return false;
+  }
+
+  final isVideo =
+      isNewApiVideoModel(id) ||
+      lookupVideoChannelModel('api88', id) != null ||
+      lookupVideoModel(id) != null ||
+      leaf.startsWith('grok-imagine-video') ||
+      leaf.startsWith('grok-video') ||
+      leaf.startsWith('sora') ||
+      leaf.startsWith('veo') ||
+      leaf.contains('seedance') ||
+      leaf.startsWith('kling') ||
+      leaf.startsWith('hailuo') ||
+      leaf.startsWith('minimax-video') ||
+      leaf.startsWith('vidu') ||
+      leaf.startsWith('pixverse') ||
+      (RegExp(r'^wan(?:\d|-)').hasMatch(leaf) && !leaf.contains('image')) ||
+      leaf.contains('-video') ||
+      leaf.endsWith('_video');
+
+  final isAudio =
+      !isVideo &&
+      (audioChannelModels[AudioProtocol.new_api_speech]!.containsKey(id) ||
+          lookupAudioModel(id) != null ||
+          leaf.startsWith('tts-') ||
+          leaf.startsWith('gpt-4o-mini-tts') ||
+          leaf.startsWith('gpt-4o-audio-tts') ||
+          leaf.startsWith('grok-voice') ||
+          leaf.startsWith('speech-') ||
+          leaf.startsWith('cosyvoice') ||
+          leaf.startsWith('seed-tts') ||
+          leaf.startsWith('seed-audio') ||
+          leaf.contains('-tts') ||
+          leaf.endsWith('_tts'));
+
+  final isImage =
+      !isVideo &&
+      !isAudio &&
+      (id == 'mj_imagine' ||
+          lookupImageChannelModel('api88', id) != null ||
+          lookupImageModel(id) != null ||
+          leaf.startsWith('midjourney') ||
+          leaf.startsWith('mj-') ||
+          leaf.startsWith('mj_') ||
+          leaf.startsWith('gpt-image') ||
+          leaf.startsWith('chatgpt-image') ||
+          leaf.startsWith('dall-e') ||
+          leaf.startsWith('grok-imagine-image') ||
+          leaf.startsWith('grok-2-image') ||
+          leaf.startsWith('flux') ||
+          leaf.contains('seedream') ||
+          leaf.startsWith('imagen') ||
+          leaf.startsWith('recraft') ||
+          leaf.startsWith('ideogram') ||
+          leaf.contains('nano-banana') ||
+          leaf.contains('-image') ||
+          leaf.endsWith('_image'));
+
+  return switch (kind) {
+    AiModelKind.image => isImage,
+    AiModelKind.video => isVideo,
+    AiModelKind.audio => isAudio,
+    AiModelKind.chat => !isImage && !isVideo && !isAudio,
+    AiModelKind.asr => false,
+  };
 }

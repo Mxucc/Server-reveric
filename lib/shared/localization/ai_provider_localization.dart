@@ -64,6 +64,7 @@ String localizedProviderTypeDescription(
     AiProviderType.codex => LocaleKeys.providerDescriptionCodex,
     AiProviderType.openai_compatible =>
       LocaleKeys.providerDescriptionOpenaiCompatible,
+    AiProviderType.sub2api => LocaleKeys.providerDescriptionSub2api,
     AiProviderType.api88 => LocaleKeys.providerDescriptionApi88,
     AiProviderType.apikey => LocaleKeys.providerDescriptionApikey,
     AiProviderType.noonoo => LocaleKeys.providerDescriptionNoonoo,

@@ -959,12 +959,14 @@ String? imageComplexityLabelKey(String level) => switch (level) {
 };
 
 List<String> imageModelsForProvider(String providerType) =>
-    imageChannelModels[aiProviderTypeConfigFor(providerType)?.imageProtocol]
-        ?.entries
-        .where((entry) => entry.value.includedInPresets)
-        .map((entry) => entry.key)
-        .toList(growable: false) ??
-    const [];
+    providerType == 'sub2api'
+    ? const []
+    : imageChannelModels[aiProviderTypeConfigFor(providerType)?.imageProtocol]
+          ?.entries
+          .where((entry) => entry.value.includedInPresets)
+          .map((entry) => entry.key)
+          .toList(growable: false) ??
+      const [];
 
 // OpenAI Images 与 Codex 按像素尺寸编码；渠道为自动尺寸目录补充像素规格。
 final _pixelSizeChannels = {
