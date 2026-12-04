@@ -296,8 +296,8 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
-          shopt -s globstar nullglob
-          files=(dist/**/*-macos-arm64.dmg dist/**/*-macos-arm64.zip)
+          shopt -s nullglob
+          files=(dist/*/*-macos-arm64.dmg dist/*-macos-arm64.dmg dist/*/*-macos-arm64.zip dist/*-macos-arm64.zip)
           if [[ ${#files[@]} -lt 2 ]]; then
             echo "Expected macOS DMG and ZIP in dist/, found: ${files[*]:-none}"
             exit 1
@@ -399,8 +399,8 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
-          shopt -s globstar nullglob
-          files=(dist/**/*-windows-setup.exe)
+          shopt -s nullglob
+          files=(dist/*/*-windows-setup.exe dist/*-windows-setup.exe)
           if [[ ${#files[@]} -eq 0 ]]; then
             echo "No Windows setup installer found in dist/"
             exit 1
@@ -594,8 +594,8 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
-          shopt -s globstar nullglob
-          files=(dist/**/*-linux.zip)
+          shopt -s nullglob
+          files=(dist/*/*-linux.zip dist/*-linux.zip)
           if [[ ${#files[@]} -eq 0 ]]; then
             echo "No Linux archive found in dist/"
             exit 1

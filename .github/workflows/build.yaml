@@ -2,8 +2,9 @@ name: Package
 
 on:
   push:
-    tags: ['v*']
-    tags-ignore: ['v*-g*']
+    tags:
+      - 'v*'
+      - '!v*-g*'
   workflow_dispatch:
     inputs:
       tag:
